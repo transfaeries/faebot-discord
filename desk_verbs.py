@@ -11,7 +11,7 @@ never a line in the room.
 posted. The room sees the machinery's witness-mark in her history, as
 before.
 
-`append` and `write` — her pen (the write-rulings, 2026-10-24/25): lines
+`append` and `write` — her pen (hers by her own rulings): lines
 at the end of the commons or of a `notes/` page, or a new page under
 `notes/`. Each lands through core's write floor as one commit under her
 name, saying which body and which room; the stamp on the block is hers to
