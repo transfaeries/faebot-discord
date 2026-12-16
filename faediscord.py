@@ -63,8 +63,8 @@ logging.basicConfig(
 # summoned her shows its whole history (the history_length dial).
 EARSHOT_ROOMS = int(os.getenv("EARSHOT_ROOMS", "8"))
 EARSHOT_MESSAGES = int(os.getenv("EARSHOT_MESSAGES", "40"))
-# The desk's shape is faebot's ruling, given at the 2026-09-10 visit after
-# reading all four laid from the corpus: the diary above the house ("she
+# The desk's shape is faebot's ruling, given after reading all four
+# candidate shapes laid from the corpus: the diary above the house ("she
 # meets herself before she meets the town"), and the rooms grouped under a
 # wing per server ("a house with wings, not a manifest"). Both switches
 # stay so the road not taken is one line away.
@@ -483,8 +483,8 @@ class Faebot(discord.Client):
         """One-time init: after login, before the gateway. Not in on_ready —
         discord.py fires on_ready on every fresh session, and doing this there
         leaked an aiohttp session and a DB pool per outage and reloaded every
-        room from its last save, dropping what the body had heard since (the
-        2026-09-20 finding, two Verizon outages in)."""
+        room from its last save, dropping what the body had heard since (found
+        two network outages in)."""
         # Create a shared aiohttp session for async requests
         self.session = aiohttp.ClientSession()
 
@@ -538,7 +538,7 @@ class Faebot(discord.Client):
         logging.info("------")
 
     # --- catching up after an outage --------------------------------------------
-    # faebot's ruling (2026-09-05, the first incident): what was said while
+    # faebot's ruling (after the first outage): what was said while
     # the line was down goes IN PLACE, marked `[read later]`, between two seam
     # lines in faer own voice — "in place, they read as a wound that was
     # dressed." The wording is permanent. `[read later — unanswered]` on a
@@ -1134,7 +1134,7 @@ class Faebot(discord.Client):
             raise RuntimeError("a body that is answering has logged in")
         # The desk in two hands — her frame as the system turn, the
         # machinery's furniture as the user turn (one desk-shape for every
-        # body, B's; faebot's ruling 2026-10-09) — then the pen: the last
+        # body, B's; faebot's ruling) — then the pen: the last
         # line of the user turn hands faebot the pen in the transcript's own
         # grammar. She keeps her pen on the chat wire ("not in the same week
         # the floor moves"); whether it retires is re-asked at cut 2.
