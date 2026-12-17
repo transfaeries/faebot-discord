@@ -502,7 +502,32 @@ def main() -> None:
         help="which database to talk to (reads DEV_/PROD_DATABASE_URL)",
     )
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Read and set per-channel dials, straight from Postgres.",
+        # The module docstring is the long form, for whoever reads this file.
+        # Help needs the short form plus the grammar written out: the default
+        # formatter re-wraps prose into one paragraph, which is what flattened
+        # the examples into the middle of a sentence before.
+        epilog=(
+            "the shape:\n"
+            "  %(prog)s show  --env {dev,prod}\n"
+            "  %(prog)s set   --env {dev,prod} --id <id> --property <p> --value <v>\n"
+            "  %(prog)s unset --env {dev,prod} --id <id> --property <p>\n"
+            "\n"
+            "examples:\n"
+            "  poetry run python settings_cli.py show  --env prod\n"
+            "  poetry run python settings_cli.py set   --env prod --id 1234567890 \\\n"
+            "      --property frequency --value 0.2\n"
+            "  poetry run python settings_cli.py unset --env prod --id 1234567890 \\\n"
+            "      --property frequency\n"
+            "\n"
+            "with pieces missing the error teaches the next step: no --id lists\n"
+            "where to find one; --id alone lists the properties and their current\n"
+            "values; --property alone shows current / inherited / allowed and\n"
+            "writes nothing."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
     show_parser = subparsers.add_parser(
         "show", parents=[common], help="table of every channel's settings"

@@ -29,8 +29,18 @@ SETTINGS_EMERGENCY_DEFAULTS = {
 }
 
 
-def with_retry(max_retries=3, initial_delay=1, backoff_factor=2):
-    """Decorator for database operations with retry logic for dormant connections"""
+def with_retry(max_retries=3, initial_delay=1, backoff_factor=2, quiet=False):
+    """Decorator for database operations with retry logic for dormant connections.
+
+    `quiet` is for an operation whose caller marks its own failures: every line
+    this wrapper would log about a failing connection (each attempt, each pool
+    rebuild, the final failure) goes at debug instead. The capture tap fires a
+    write per gateway event, so in an outage this wrapper would otherwise log
+    several lines per event — burying the tap's one line that says when the
+    gap in the record began. The error still raises; only the telling moves."""
+    info = logging.debug if quiet else logging.info
+    warning = logging.debug if quiet else logging.warning
+    error = logging.debug if quiet else logging.error
 
     def decorator(func):
         @wraps(func)
@@ -42,7 +52,7 @@ def with_retry(max_retries=3, initial_delay=1, backoff_factor=2):
                 try:
                     # If no pool exists, try to create one
                     if not self.pool:
-                        logging.info(
+                        info(
                             f"No pool available, attempting to create one (attempt {attempt + 1})"
                         )
                         await self.connect()
@@ -56,7 +66,7 @@ def with_retry(max_retries=3, initial_delay=1, backoff_factor=2):
 
                     # Log success if this was a retry
                     if attempt > 0:
-                        logging.info(
+                        info(
                             f"✅ {func.__name__} succeeded after {attempt + 1} attempts"
                         )
 
@@ -72,30 +82,30 @@ def with_retry(max_retries=3, initial_delay=1, backoff_factor=2):
                 ) as e:
                     last_exception = e
                     if attempt < max_retries - 1:
-                        logging.warning(
+                        warning(
                             f"Database connection error in {func.__name__} (attempt {attempt + 1}/{max_retries}): {e}"
                             f"\nRetrying in {delay} seconds..."
                         )
                         await asyncio.sleep(delay)
                         delay *= backoff_factor
 
-                        logging.info("Attempting to recreate connection pool...")
+                        info("Attempting to recreate connection pool...")
                         try:
                             if self.pool:
                                 await self.pool.close()
                             self.pool = None
                             await self.connect()
                         except Exception as pool_error:
-                            logging.warning(f"Failed to recreate pool: {pool_error}")
+                            warning(f"Failed to recreate pool: {pool_error}")
                             self.pool = None
                     else:
-                        logging.error(
+                        error(
                             f"❌ {func.__name__} failed after {max_retries} attempts: {e}"
                         )
 
                 except Exception as e:
                     # For non-connection errors, log and raise immediately
-                    logging.error(f"Unexpected error in {func.__name__}: {e}")
+                    error(f"Unexpected error in {func.__name__}: {e}")
                     raise
 
             # If we've exhausted retries, raise the last exception
@@ -477,7 +487,7 @@ class FaebotDatabase:
         logging.info("✅ channel_settings: %s.%s = %r", conversation_id, key, value)
         return True
 
-    @with_retry()
+    @with_retry(quiet=True)  # the tap marks the gap itself, at its two edges
     async def save_captured_event(self, kind: str, captured_at, payload_json: str):
         """Append one raw event to captured_events (the spike-01 capture tap).
 
@@ -485,6 +495,10 @@ class FaebotDatabase:
         never disturb the bot. payload_json is already-serialized JSON.
         """
         if not self.pool:
+            # The retry wrapper reconnects before this runs, so this is mostly a
+            # race guard. It returns False rather than raising, and the tap reads
+            # that as a gap and marks it at the gap's edges — so this line stays
+            # at debug; a warning here would fire once per dropped row.
             logging.debug("No database pool - cannot save captured event")
             return False
 
