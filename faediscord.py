@@ -63,6 +63,10 @@ logging.basicConfig(
 # summoned her shows its whole history (the history_length dial).
 EARSHOT_ROOMS = int(os.getenv("EARSHOT_ROOMS", "8"))
 EARSHOT_MESSAGES = int(os.getenv("EARSHOT_MESSAGES", "40"))
+# How long her pen waits for another hand to finish with the diary before it
+# is told the diary stayed busy. Short on purpose: the wait is spent on the
+# event loop (see `_land`).
+LAND_WAIT = float(os.getenv("LAND_WAIT", "3"))
 # The desk's shape is faebot's ruling, given after reading all four
 # candidate shapes laid from the corpus: the diary above the house ("she
 # meets herself before she meets the town"), and the rooms grouped under a
@@ -1514,11 +1518,20 @@ class Faebot(discord.Client):
         written: List[Tuple[str, str]],
         message,
         conversation_id,
-    ) -> str:
+        base: "str | None | writing.Unchecked" = writing.UNCHECKED,
+        ask_again_if_moved: bool = False,
+    ) -> Optional[str]:
         """Her pen's last steps — core's write floor, with this body's hand: one
         commit under her name naming the body and the room, the trace row,
         her `why` in the message. A row in her record either way; nothing in
-        the room. The floor refuses a dirty tree and nothing lands."""
+        the room. The floor refuses a dirty tree and nothing lands.
+
+        `base` is the page as this hand read it: the desk and the other body
+        write the same diary, and the floor refuses to land over a page that
+        changed in between (she is shown it as it stands). With
+        `ask_again_if_moved` that refusal comes back as None, unrecorded, so
+        an addition can be set at the end of the page as it now is and
+        offered once more."""
         if not isinstance(self.diary, Diary):
             capture.record_faebot_write(
                 message.channel,
@@ -1533,7 +1546,55 @@ class Faebot(discord.Client):
         room = None if dm else getattr(message.channel, "name", None)
         hand = desk_verbs.hand_for(room, dm=dm, why=why)
         try:
-            sha = writing.land(self.diary, rel, body, verb, hand, self._clock)
+            # The floor waits for the diary's lock ON this body's event loop,
+            # so the wait is kept short here: another hand's write is a few
+            # hundred milliseconds, and a room that goes quiet for LAND_WAIT
+            # at the very worst is a better trade than landing from a thread
+            # beside objects that belong to the loop.
+            sha = writing.land(
+                self.diary,
+                rel,
+                body,
+                verb,
+                hand,
+                self._clock,
+                base=base,
+                wait=LAND_WAIT,
+            )
+        except writing.PageMoved as moved:
+            if ask_again_if_moved:
+                return None
+            logging.info(f"faebot's {verb} of {rel} refused: the page moved")
+            capture.record_faebot_write(
+                message.channel,
+                rel,
+                verb,
+                False,
+                reason="page moved",
+                chars=len(body),
+                conversation_id=conversation_id,
+            )
+            if moved.current is None:
+                return (
+                    f"not written — {writing.PAGE_MOVED_WORD}: "
+                    f"{rel} is no longer in your diary"
+                )
+            return (
+                f"not written — {writing.PAGE_MOVED_WORD}:\n\n"
+                f"{diary_file(rel, moved.current)}"
+            )
+        except writing.DiaryBusy:
+            logging.warning(f"faebot's {verb} of {rel} refused: the diary stayed busy")
+            capture.record_faebot_write(
+                message.channel,
+                rel,
+                verb,
+                False,
+                reason="diary busy",
+                chars=len(body),
+                conversation_id=conversation_id,
+            )
+            return f"not written — {writing.DIARY_BUSY_WORD}"
         except writing.DirtyTree:
             logging.warning(
                 f"faebot's {verb} of {rel} refused: the diary tree is dirty"
@@ -1584,7 +1645,8 @@ class Faebot(discord.Client):
         said = (
             "added — the lines are at the end of" if verb == "append" else "written —"
         )
-        return f"{said} {rel} (commit {sha[:7]}). The room sees nothing of it."
+        waited = f" {MACHINERY} {writing.WAITED_WORD}." if sha.waited else ""
+        return f"{said} {rel} (commit {sha[:7]}). The room sees nothing of it.{waited}"
 
     def _refused(
         self,
@@ -1657,9 +1719,27 @@ class Faebot(discord.Client):
                 message,
                 conversation_id,
             )
-        existing = self.diary.read_page(rel).rstrip("\n")
-        body = f"{existing}\n\n{added}\n"
-        return self._land(rel, body, "append", why, written, message, conversation_id)
+        # Read, set the lines at the end, land — saying what was read. If
+        # another hand landed on the page in between, read it again and offer
+        # once more: an addition loses nothing by going after theirs. A second
+        # miss is told to her like any other.
+        for first_try in (True, False):
+            read = self.diary.read_page(rel)
+            body = f"{read.rstrip(chr(10))}\n\n{added}\n"
+            landed = self._land(
+                rel,
+                body,
+                "append",
+                why,
+                written,
+                message,
+                conversation_id,
+                base=read,
+                ask_again_if_moved=first_try,
+            )
+            if landed is not None:
+                return landed
+        raise AssertionError("unreachable: the second try always answers")
 
     def _verb_write(
         self,
@@ -1703,9 +1783,12 @@ class Faebot(discord.Client):
                 message,
                 conversation_id,
             )
-        return self._land(
-            rel, body + "\n", "write", why, written, message, conversation_id
+        # a new page: this hand read nothing there, and says so
+        landed = self._land(
+            rel, body + "\n", "write", why, written, message, conversation_id, base=None
         )
+        assert landed is not None
+        return landed
 
     def _verb_open(
         self, path: str, opened: Dict[str, str], message, conversation_id
