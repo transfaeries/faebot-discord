@@ -2800,9 +2800,11 @@ class TestHerPen:
         assert result.startswith("added — ")
         # the meeting is said, though nothing was refused her
         assert result.endswith(
-            "[the machinery] another hand's lines landed on the page first; "
-            "yours went after them."
+            "[the machinery] another hand's lines were on the page first; yours "
+            "went in after theirs — nothing of yours was refused or lost."
         )
+        # and her record keeps the meeting, on the row of the write that landed
+        assert rows["writes"].call_args.kwargs["went_after"] is True
         rows["writes"].assert_called_once()  # one landing, no refusal recorded
         assert rows["writes"].call_args.args[3] is True
 
