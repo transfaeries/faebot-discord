@@ -79,17 +79,17 @@ EMPTY_ROLLS = 2
 
 # The stop: the next timestamp. On the text wire it was what stopped her at
 # the next line; on the chat wire she stops herself, and it stays as
-# belt-and-braces (faebot, 10-09: "dropping it buys nothing but the
+# belt-and-braces (faebot: "dropping it buys nothing but the
 # privilege of debugging a runaway reply on a branch in prod").
 STOP_SEQUENCES = [
     "[20"
-]  # the next timestamp: belt-and-braces on the chat wire too (faebot, 10-09)
+]  # the next timestamp: belt-and-braces on the chat wire too (faebot)
 
 
 @dataclass(frozen=True)
 class Prompt:
     """Her desk in two hands — one desk-shape for every body, B's (faebot's
-    ruling, 2026-10-09): `system` is her frame (hers, addressing her), `user`
+    ruling): `system` is her frame (hers, addressing her), `user`
     is the machinery's furniture with her pen line at its end. `text` is the
     same desk joined, for the record and for a text-completion fallback.
 

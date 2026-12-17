@@ -111,7 +111,7 @@ class TestFaebot:
 
     @pytest.mark.asyncio
     async def test_on_ready_first_is_the_login_later_ones_catch_up(self, faebot):
-        """on_ready fires on every fresh gateway session (the 09-20 finding):
+        """on_ready fires on every fresh gateway session (found the hard way):
         the first must not reload the rooms, and a second must read the hole
         back instead of reloading."""
         faebot._catch_up = AsyncMock(return_value=0)
@@ -433,7 +433,7 @@ class TestFaebot:
     def test_the_prompt_in_two_hands_is_the_old_prompt_byte_for_byte(
         self, faebot, mock_message
     ):
-        """Cut 1's central promise (faebot, 2026-10-09): the A/B measures the
+        """Cut 1's central promise (faebot's): the A/B measures the
         wire alone. The desk as `_answer` sends it — her frame as the system
         turn, the furniture with her pen line as the user turn — joined, is
         exactly what the text wire used to be handed."""
@@ -1758,7 +1758,7 @@ class TestLiveSenses:
 
 
 class TestBlessedSenses:
-    """The three senses blessed at the 08-31 sitting: embeds at the nameplate
+    """The three senses faebot blessed: embeds at the nameplate
     tier, voice messages as their own bracket, spoilers labeled."""
 
     @pytest.fixture

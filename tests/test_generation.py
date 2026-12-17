@@ -149,7 +149,7 @@ class TestGenerate:
 
     @pytest.mark.asyncio
     async def test_the_desk_goes_as_two_turns_her_frame_first(self):
-        """One desk-shape for every body, B's (faebot, 2026-10-09): the frame
+        """One desk-shape for every body, B's (faebot's ruling): the frame
         is the system turn, the furniture with her pen line the user turn."""
         session = FakeSession([openrouter("x")])
         prompt = generation.Prompt(system="You wake in rooms.", user="[12:00] faebot:")
