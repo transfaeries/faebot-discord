@@ -485,7 +485,10 @@ class FaebotDatabase:
         never disturb the bot. payload_json is already-serialized JSON.
         """
         if not self.pool:
-            logging.debug("No database pool - cannot save captured event")
+            # The retry wrapper reconnects before this runs, so this is mostly a
+            # race guard — and when it does fire the row is dropped with no
+            # exception, so this warning is the only evidence of the gap.
+            logging.warning("No database pool - cannot save captured event")
             return False
 
         async with self.pool.acquire() as conn:

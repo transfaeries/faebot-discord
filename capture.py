@@ -14,8 +14,11 @@ Design rules (load-bearing — this runs inside the LIVE bot on fly):
     capture ON (so a documented default in fly.toml can't foot-gun).
     CAPTURE_RAW=0 additionally disables just the raw gateway-frame catch-all
     if its volume gets silly.
-  * **Never breaks the bot.** Every extraction + write is wrapped; failures are
-    swallowed and logged at debug. Writes are fired as background tasks so a slow
+  * **Never breaks the bot.** Every extraction + write is wrapped; a failure is
+    swallowed, never raised into the bot. The WRITE path logs at warning, because
+    a write that did not land is a gap in the corpus and a gap must be visible;
+    an extraction failure (a serialiser) stays at debug, since a broken serialiser
+    is a bug the tests are for. Writes are fired as background tasks so a slow
     or dormant database can never delay faebot's reply path.
   * **Faithful & maximalist.** We record raw fields verbatim, drop nothing, and
     interpret nothing. The raw socket catch-all captures gateway events we never
@@ -99,7 +102,10 @@ async def _write(kind: str, captured_at: datetime.datetime, payload_json: str) -
             return
         await _database.save_captured_event(kind, captured_at, payload_json)
     except Exception as error:
-        logging.debug(
+        # Never raised into the bot, but never whispered either: this is a row
+        # the corpus does not have, and a silent gap is the one failure the
+        # capture tap exists to make impossible.
+        logging.warning(
             "capture write failed (%s): %s: %s", kind, type(error).__name__, error
         )
 

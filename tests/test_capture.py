@@ -1,14 +1,19 @@
-"""Capture serialisation — the small senses (alt text, who-reacts, embeds).
+"""Capture serialisation and the write path's one loud failure.
 
-capture.py had no tests before these; they cover the serialisers, not the
-background writer (which is fire-and-forget by design and swallows failures).
+The serialisers are the small senses (alt text, who-reacts, embeds); capture.py
+had no tests before these. The background writer stays fire-and-forget by design
+— it must never disturb the bot — but a write that does not land is a gap in
+the corpus, so it logs at warning. The last two tests pin that: a flap must not
+be a whisper.
 """
 
+import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import capture
+import database
 
 
 def make_attachment(**overrides):
@@ -170,3 +175,45 @@ class TestQuotedAttachments:
         [image, voice] = capture.serialize_message(message)["reply_to_attachments"]
         assert image["spoiler"] is True and image["description"] == "a lake at dusk"
         assert voice["duration_secs"] == 12.2 and voice["spoiler"] is False
+
+
+async def test_a_failed_capture_write_is_a_warning_not_a_whisper(caplog, monkeypatch):
+    """A row the corpus does not have must be visible. A database flap during a
+    capture is weather, and weather is exactly what a reader must not miss."""
+
+    async def boom(*args, **kwargs):
+        raise ConnectionError("the pool is flapping")
+
+    flapping = database.FaebotDatabase()
+    monkeypatch.setattr(flapping, "save_captured_event", boom)
+    monkeypatch.setattr(capture, "_database", flapping)
+
+    with caplog.at_level(logging.WARNING):
+        await capture._write("message", datetime.now(timezone.utc), "{}")
+
+    assert any(
+        record.levelno == logging.WARNING
+        and "capture write failed" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+async def test_a_capture_row_dropped_for_a_missing_pool_is_a_warning(caplog):
+    """The body's own guard, reached only in a race (the retry decorator
+    reconnects first) — and when it is reached the row is dropped with no
+    exception, so this warning is the only evidence of the gap. Called
+    undecorated for exactly that reason."""
+
+    pool_less = database.FaebotDatabase()
+    assert pool_less.pool is None
+    save = getattr(database.FaebotDatabase.save_captured_event, "__wrapped__")
+
+    with caplog.at_level(logging.WARNING):
+        saved = await save(pool_less, "message", datetime.now(timezone.utc), "{}")
+
+    assert saved is False
+    assert any(
+        record.levelno == logging.WARNING
+        and "cannot save captured event" in record.getMessage()
+        for record in caplog.records
+    )
