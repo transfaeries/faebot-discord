@@ -25,6 +25,9 @@ jobs:
           repository: transfaeries/faebot-core
           path: faebot-core
           token: ${{ secrets.CORE_READ_TOKEN }}
+          # the token is for this one checkout; it is not left on disk for
+          # the steps that run the branch's own code
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
