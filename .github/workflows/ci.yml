@@ -1,0 +1,38 @@
+# The gate, on every PR and on main — the same shape faebot-twitch runs.
+# One Python leg: 3.13 is both what ships (the Dockerfile's builder and
+# runtime are 3.13) and what the house runs locally, so a matrix would test
+# versions we never run.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: faebot-discord
+      # faebot-core is a path dependency on a sibling checkout (pyproject):
+      # the same shape as on both hosts. Core is private, so the checkout
+      # needs a read token for it — CORE_READ_TOKEN, a fine-grained PAT
+      # with contents: read on transfaeries/faebot-core.
+      - uses: actions/checkout@v4
+        with:
+          repository: transfaeries/faebot-core
+          path: faebot-core
+          token: ${{ secrets.CORE_READ_TOKEN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install poetry
+        run: pipx install poetry
+      - name: Install dependencies
+        working-directory: faebot-discord
+        run: poetry install --no-root
+      - name: Run the gate
+        working-directory: faebot-discord
+        run: make check

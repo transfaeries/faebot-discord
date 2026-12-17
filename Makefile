@@ -1,7 +1,17 @@
-.PHONY: test lint format static_type_check setup-hooks clean all
+.PHONY: test lint format format-check static_type_check setup-hooks clean all check
 
 # Default target
 all: black lint static_type_check test
+
+# The gate CI runs: the same legs as `all`, except formatting is CHECKED and
+# never written. `all` keeps its developer shape — it formats the tree — so a
+# run here and a run there can never disagree about anything but the rewrite.
+check: format-check lint static_type_check test
+
+# Fail (without writing) if formatting is off.
+format-check:
+	@echo "Checking formatting..."
+	poetry run black --check .
 
 # Run tests with pytest
 test:
