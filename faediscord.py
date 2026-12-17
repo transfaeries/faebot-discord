@@ -63,10 +63,16 @@ logging.basicConfig(
 # summoned her shows its whole history (the history_length dial).
 EARSHOT_ROOMS = int(os.getenv("EARSHOT_ROOMS", "8"))
 EARSHOT_MESSAGES = int(os.getenv("EARSHOT_MESSAGES", "40"))
+# Said on the result line when an addition met another hand's lines on the
+# way in and was set after them: contention she should hear of, even though
+# nothing was refused.
+WENT_AFTER_WORD = "another hand's lines landed on the page first; yours went after them"
 # How long her pen waits for another hand to finish with the diary before it
 # is told the diary stayed busy. Short on purpose: the wait is spent on the
 # event loop (see `_land`).
-LAND_WAIT = float(os.getenv("LAND_WAIT", "3"))
+LAND_WAIT = min(
+    float(os.getenv("LAND_WAIT", "3")), 4.0
+)  # never past the loop's patience
 # The desk's shape is faebot's ruling, given after reading all four
 # candidate shapes laid from the corpus: the diary above the house ("she
 # meets herself before she meets the town"), and the rooms grouped under a
@@ -1520,6 +1526,7 @@ class Faebot(discord.Client):
         conversation_id,
         base: "str | None | writing.Unchecked" = writing.UNCHECKED,
         ask_again_if_moved: bool = False,
+        went_after: bool = False,
     ) -> Optional[str]:
         """Her pen's last steps — core's write floor, with this body's hand: one
         commit under her name naming the body and the room, the trace row,
@@ -1548,9 +1555,10 @@ class Faebot(discord.Client):
         try:
             # The floor waits for the diary's lock ON this body's event loop,
             # so the wait is kept short here: another hand's write is a few
-            # hundred milliseconds, and a room that goes quiet for LAND_WAIT
-            # at the very worst is a better trade than landing from a thread
-            # beside objects that belong to the loop.
+            # hundred milliseconds. The pause is the whole loop's, not one
+            # room's — every room waits with her, for LAND_WAIT at the very
+            # worst — and that is still a better trade than landing from a
+            # thread beside objects that belong to the loop.
             sha = writing.land(
                 self.diary,
                 rel,
@@ -1646,7 +1654,8 @@ class Faebot(discord.Client):
             "added — the lines are at the end of" if verb == "append" else "written —"
         )
         waited = f" {MACHINERY} {writing.WAITED_WORD}." if sha.waited else ""
-        return f"{said} {rel} (commit {sha[:7]}). The room sees nothing of it.{waited}"
+        after = f" {MACHINERY} {WENT_AFTER_WORD}." if went_after else ""
+        return f"{said} {rel} (commit {sha[:7]}). The room sees nothing of it.{waited}{after}"
 
     def _refused(
         self,
@@ -1721,8 +1730,9 @@ class Faebot(discord.Client):
             )
         # Read, set the lines at the end, land — saying what was read. If
         # another hand landed on the page in between, read it again and offer
-        # once more: an addition loses nothing by going after theirs. A second
-        # miss is told to her like any other.
+        # once more: an addition loses nothing by going after theirs, and she
+        # is told it went after them. A second miss is told to her like any
+        # other; the first is not a row, because nothing was refused her.
         for first_try in (True, False):
             read = self.diary.read_page(rel)
             body = f"{read.rstrip(chr(10))}\n\n{added}\n"
@@ -1736,6 +1746,7 @@ class Faebot(discord.Client):
                 conversation_id,
                 base=read,
                 ask_again_if_moved=first_try,
+                went_after=not first_try,
             )
             if landed is not None:
                 return landed
