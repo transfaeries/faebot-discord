@@ -121,7 +121,13 @@ async def _write(kind: str, captured_at: datetime.datetime, payload_json: str) -
 # one that says when the gap began — at the moment someone needs to read the
 # journal. So the run is marked at its two edges and nowhere else, and the
 # closing edge carries the count a later reader of the corpus needs. No timer:
-# the edges are writes.
+# the edges are writes. Two honest limits follow from that. The count is per
+# gap, not per outage: a write that was already in flight and fails AFTER
+# another has landed opens a small gap of its own, so one recovery can read
+# as a large gap closing and a one-row gap after it — no row goes uncounted,
+# but the rows of one outage may be told in two lines. And the closing line
+# names the kind and error the run BEGAN with; later failures in the same
+# run may have had other causes.
 _gap_open = False
 _gap_rows = 0
 _gap_kind = ""
@@ -145,12 +151,21 @@ def _gap_begin(kind: str, reason: str) -> None:
     )
 
 
+def _gap_reset() -> None:
+    """Forget any open gap without saying anything (for tests and restarts)."""
+    global _gap_open, _gap_rows, _gap_kind, _gap_error
+    _gap_open = False
+    _gap_rows = 0
+    _gap_kind = ""
+    _gap_error = ""
+
+
 def _gap_end() -> None:
     global _gap_open, _gap_rows, _gap_kind, _gap_error
     if not _gap_open:
         return
     logging.warning(
-        "capture writes are landing again — the gap closed; %d row(s) were lost "
+        "capture writes are landing again — the gap closed; rows lost: %d "
         "(the run began with %s: %s)",
         _gap_rows,
         _gap_kind,

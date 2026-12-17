@@ -7,6 +7,11 @@ corpus, and a gap is marked at its two EDGES: one warning when it opens, silence
 while it runs, one line with the count when it closes. The last tests pin that
 shape, because the obvious wrong version — a warning per row — floods the
 journal at exactly the moment someone needs to read it.
+
+What these pin is the shape for writes that resolve ONE AFTER ANOTHER. In the
+bot the writes are concurrent background tasks; the gap's state is safe there
+(no await between its reads and writes) but a late failure after the first
+landing opens a second, small gap — see the comment above the gap's state.
 """
 
 import logging
@@ -185,9 +190,9 @@ class TestQuotedAttachments:
 def no_gap_left_open():
     """The gap's state is the module's: each test starts and ends with none
     open, so one test's outage is never another's middle-of-a-run."""
-    capture._gap_end()
+    capture._gap_reset()
     yield
-    capture._gap_end()
+    capture._gap_reset()
 
 
 async def test_a_run_of_failed_writes_is_marked_at_both_edges(caplog, monkeypatch):
@@ -232,7 +237,7 @@ async def test_a_run_of_failed_writes_is_marked_at_both_edges(caplog, monkeypatc
         closing = [r for r in caplog.records if r.levelno == logging.WARNING]
         assert len(closing) == 1
         assert "gap closed" in closing[0].getMessage()
-        assert "6 row(s) were lost" in closing[0].getMessage()
+        assert "rows lost: 6" in closing[0].getMessage()
 
         # and a healthy write after a closed gap says nothing at all
         caplog.clear()
@@ -271,3 +276,54 @@ async def test_a_row_dropped_for_a_missing_pool_opens_the_gap_too(caplog, monkey
         "cannot save captured event" not in r.getMessage() or r.levelno == logging.DEBUG
         for r in caplog.records
     )
+
+
+async def test_a_late_failure_after_the_gap_closed_opens_a_small_gap_of_its_own(
+    caplog, monkeypatch
+):
+    """The edges are writes, so a write already in flight that fails after
+    another has landed is told as its own one-row gap, not folded into the one
+    that just closed. No row goes uncounted; one outage may be two lines."""
+    outcomes = iter([ConnectionError("down"), True, ConnectionError("down"), True])
+
+    async def scripted(*args, **kwargs):
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(
+        capture, "_database", SimpleNamespace(save_captured_event=scripted)
+    )
+    when = datetime.now(timezone.utc)
+    with caplog.at_level(logging.WARNING):
+        for _ in range(4):
+            await capture._write("message", when, "{}")
+    said = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert [("gap from here" in line, "rows lost: 1" in line) for line in said] == [
+        (True, False),
+        (False, True),
+        (True, False),
+        (False, True),
+    ]
+
+
+async def test_the_retry_wrapper_is_quiet_for_capture_writes(caplog, monkeypatch):
+    """The tap marks its own gap. The wrapper under it would otherwise log
+    several lines per failed event — each attempt, each pool rebuild, the final
+    failure — and bury the tap's opening line. The error still raises."""
+
+    class Down(database.FaebotDatabase):
+        async def connect(self):
+            raise ConnectionRefusedError("the database is away")
+
+    async def no_wait(seconds):
+        return None
+
+    monkeypatch.setattr(database.asyncio, "sleep", no_wait)
+    down = Down()
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(ConnectionRefusedError):
+            await down.save_captured_event("message", datetime.now(timezone.utc), "{}")
+    assert any("failed after 3 attempts" in r.getMessage() for r in caplog.records)
+    assert [r for r in caplog.records if r.levelno >= logging.INFO] == []
