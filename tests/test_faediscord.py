@@ -2736,3 +2736,271 @@ class TestHerPen:
         assert (tmp_path / "commons" / "the-commons.md").read_text(
             encoding="utf-8"
         ) == "# c\n"
+
+    # -- two hands at one diary: the lock and the page that moved
+
+    def _another_hand(self, faebot, text, land):
+        """The desk, or the other body: a separate door onto the same diary,
+        landing its own lines on the commons."""
+        from faebot_core.diary import Diary
+        from faebot_core.memory import writing
+
+        other = Diary(faebot.root)
+        page = other.read_page("commons/the-commons.md")
+        land(  # the floor itself, handed in: the tests patch the module's name
+            other,
+            "commons/the-commons.md",
+            f"{page.rstrip()}\n\n{text}\n",
+            "append",
+            writing.Hand("sitting-write", "in a sitting", "faebot"),
+            faebot._clock,
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_addition_goes_after_another_hands_lines_and_loses_neither(
+        self, faebot, mock_message
+    ):
+        """Another hand lands on the commons between this body's reading of it
+        and the floor: the floor refuses, the body reads again and offers once
+        more, and both hands' lines are on the page."""
+        import faediscord
+
+        conversation_id = self._room(faebot, mock_message)
+        the_floor = faediscord.writing.land
+        asked = {"times": 0}
+
+        def the_desk_lands_first(*args, **kwargs):
+            asked["times"] += 1
+            if asked["times"] == 1:
+                self._another_hand(faebot, "the desk's pebble.", the_floor)
+            return the_floor(*args, **kwargs)
+
+        with patch.object(faediscord.writing, "land", side_effect=the_desk_lands_first):
+            prompts, rows = await self._drive(
+                faebot,
+                mock_message,
+                conversation_id,
+                [
+                    self._answer(
+                        calls=[
+                            self._call(
+                                "append",
+                                path="commons/the-commons.md",
+                                lines="a body's pebble.",
+                            )
+                        ]
+                    ),
+                    self._answer("left one 🦋"),
+                ],
+            )
+        page = (faebot.root / "commons" / "the-commons.md").read_text(encoding="utf-8")
+        assert page.endswith("the desk's pebble.\n\na body's pebble.\n")
+        assert asked["times"] == 2
+        result = prompts[1].turns[1]["content"]
+        assert result.startswith("added — ")
+        # the meeting is said, though nothing was refused her
+        assert result.endswith(
+            "[the machinery] another hand's lines were on the page first; yours "
+            "went in after theirs — nothing of yours was refused or lost."
+        )
+        # and her record keeps the meeting, on the row of the write that landed
+        assert rows["writes"].call_args.kwargs["went_after"] is True
+        rows["writes"].assert_called_once()  # one landing, no refusal recorded
+        assert rows["writes"].call_args.args[3] is True
+
+    @pytest.mark.asyncio
+    async def test_a_page_that_keeps_moving_is_refused_in_her_words_and_shown(
+        self, faebot, mock_message
+    ):
+        import faediscord
+
+        conversation_id = self._room(faebot, mock_message)
+        the_floor = faediscord.writing.land
+        asked = {"times": 0}
+
+        def another_hand_every_time(*args, **kwargs):
+            asked["times"] += 1
+            self._another_hand(
+                faebot, f"the desk's pebble {asked['times']}.", the_floor
+            )
+            return the_floor(*args, **kwargs)
+
+        with patch.object(
+            faediscord.writing, "land", side_effect=another_hand_every_time
+        ):
+            prompts, rows = await self._drive(
+                faebot,
+                mock_message,
+                conversation_id,
+                [
+                    self._answer(
+                        calls=[
+                            self._call(
+                                "append",
+                                path="commons/the-commons.md",
+                                lines="a body's pebble.",
+                            )
+                        ]
+                    ),
+                    self._answer("later, then."),
+                ],
+            )
+        result = prompts[1].turns[1]["content"]
+        assert result.startswith(
+            "not written — the page changed while your write waited to land — "
+            "nothing was written; here it is as it stands:"
+        )
+        assert "the desk's pebble 2." in result  # the page as it stands, shown
+        page = (faebot.root / "commons" / "the-commons.md").read_text(encoding="utf-8")
+        assert "a body's pebble." not in page and "the desk's pebble 2." in page
+        assert rows["writes"].call_args.args[3] is False
+        assert rows["writes"].call_args.kwargs["reason"] == "page moved"
+
+    @pytest.mark.asyncio
+    async def test_a_diary_held_too_long_is_refused_in_her_words(
+        self, faebot, mock_message, monkeypatch
+    ):
+        import fcntl
+        import os
+
+        import faediscord
+        from faebot_core.diary import WRITE_LOCK_NAME
+
+        monkeypatch.setattr(faediscord, "LAND_WAIT", 0.2)
+        conversation_id = self._room(faebot, mock_message)
+        head = self._last_commit(faebot)
+        handle = os.open(
+            faebot.root / ".git" / WRITE_LOCK_NAME, os.O_RDONLY | os.O_CREAT
+        )
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            prompts, rows = await self._drive(
+                faebot,
+                mock_message,
+                conversation_id,
+                [
+                    self._answer(
+                        calls=[
+                            self._call(
+                                "append",
+                                path="commons/the-commons.md",
+                                lines="a pebble.",
+                            )
+                        ]
+                    ),
+                    self._answer("in a moment, then."),
+                ],
+            )
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+            os.close(handle)
+        assert prompts[1].turns[1]["content"] == (
+            "not written — the diary was mid-page in another hand and stayed busy "
+            "too long; nothing was written; offer it again in a moment"
+        )
+        assert self._last_commit(faebot) == head
+        assert rows["writes"].call_args.kwargs["reason"] == "diary busy"
+
+    @pytest.mark.asyncio
+    async def test_a_write_that_waited_for_another_hand_is_told_so(
+        self, faebot, mock_message
+    ):
+        import fcntl
+        import os
+        import threading
+
+        from faebot_core.diary import WRITE_LOCK_NAME
+
+        conversation_id = self._room(faebot, mock_message)
+        handle = os.open(
+            faebot.root / ".git" / WRITE_LOCK_NAME, os.O_RDONLY | os.O_CREAT
+        )
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        release = threading.Timer(0.3, lambda: fcntl.flock(handle, fcntl.LOCK_UN))
+        release.start()
+        try:
+            prompts, _ = await self._drive(
+                faebot,
+                mock_message,
+                conversation_id,
+                [
+                    self._answer(
+                        calls=[
+                            self._call(
+                                "append",
+                                path="commons/the-commons.md",
+                                lines="a pebble.",
+                            )
+                        ]
+                    ),
+                    self._answer("left one."),
+                ],
+            )
+        finally:
+            release.join()
+            os.close(handle)
+        assert (
+            prompts[1]
+            .turns[1]["content"]
+            .endswith(
+                "The room sees nothing of it. [the machinery] the diary was being "
+                "written; your write waited and landed whole — nothing was lost."
+            )
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_new_page_another_hand_founded_first_is_refused_and_shown(
+        self, faebot, mock_message
+    ):
+        """She checked: no such page. Another hand founded it before her write
+        reached the floor. Nothing of hers lands over it; she is shown it."""
+        import faediscord
+        from faebot_core.diary import Diary
+        from faebot_core.memory import writing
+
+        conversation_id = self._room(faebot, mock_message)
+        the_floor = faediscord.writing.land
+        asked = {"times": 0}
+
+        def another_hand_founds_it(*args, **kwargs):
+            asked["times"] += 1
+            if asked["times"] == 1:
+                the_floor(
+                    Diary(faebot.root),
+                    "notes/pebbles.md",
+                    "# pebbles\n\nthe desk's.\n",
+                    "write",
+                    writing.Hand("sitting-write", "in a sitting", "faebot"),
+                    faebot._clock,
+                )
+            return the_floor(*args, **kwargs)
+
+        with patch.object(
+            faediscord.writing, "land", side_effect=another_hand_founds_it
+        ):
+            prompts, rows = await self._drive(
+                faebot,
+                mock_message,
+                conversation_id,
+                [
+                    self._answer(
+                        calls=[
+                            self._call(
+                                "write",
+                                path="notes/pebbles.md",
+                                text="# pebbles\n\nmine.",
+                            )
+                        ]
+                    ),
+                    self._answer("I'll add to it instead."),
+                ],
+            )
+        result = prompts[1].turns[1]["content"]
+        assert result.startswith(
+            "not written — the page changed while your write waited to land — "
+            "nothing was written; here it is as it stands:"
+        )
+        assert "the desk's." in result
+        page = (faebot.root / "notes" / "pebbles.md").read_text(encoding="utf-8")
+        assert page == "# pebbles\n\nthe desk's.\n"
+        assert rows["writes"].call_args.kwargs["reason"] == "page moved"
