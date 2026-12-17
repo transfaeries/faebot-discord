@@ -1,16 +1,20 @@
-"""Capture serialisation and the write path's one loud failure.
+"""Capture serialisation and the write path's gap-marking.
 
 The serialisers are the small senses (alt text, who-reacts, embeds); capture.py
 had no tests before these. The background writer stays fire-and-forget by design
-— it must never disturb the bot — but a write that does not land is a gap in
-the corpus, so it logs at warning. The last two tests pin that: a flap must not
-be a whisper.
+— it must never disturb the bot — but a run of failed writes is a gap in the
+corpus, and a gap is marked at its two EDGES: one warning when it opens, silence
+while it runs, one line with the count when it closes. The last tests pin that
+shape, because the obvious wrong version — a warning per row — floods the
+journal at exactly the moment someone needs to read it.
 """
 
 import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
+
+import pytest
 
 import capture
 import database
@@ -177,9 +181,20 @@ class TestQuotedAttachments:
         assert voice["duration_secs"] == 12.2 and voice["spoiler"] is False
 
 
-async def test_a_failed_capture_write_is_a_warning_not_a_whisper(caplog, monkeypatch):
-    """A row the corpus does not have must be visible. A database flap during a
-    capture is weather, and weather is exactly what a reader must not miss."""
+@pytest.fixture(autouse=True)
+def no_gap_left_open():
+    """The gap's state is the module's: each test starts and ends with none
+    open, so one test's outage is never another's middle-of-a-run."""
+    capture._gap_end()
+    yield
+    capture._gap_end()
+
+
+async def test_a_run_of_failed_writes_is_marked_at_both_edges(caplog, monkeypatch):
+    """A gap is one event, not thousands. The first failure of a run warns and
+    names the kind and the error; the rest of the run stays quiet; the first
+    write that lands closes it with the count. A real outage drops thousands of
+    rows, and one warning per row would bury the line that says when it began."""
 
     async def boom(*args, **kwargs):
         raise ConnectionError("the pool is flapping")
@@ -188,32 +203,71 @@ async def test_a_failed_capture_write_is_a_warning_not_a_whisper(caplog, monkeyp
     monkeypatch.setattr(flapping, "save_captured_event", boom)
     monkeypatch.setattr(capture, "_database", flapping)
 
-    with caplog.at_level(logging.WARNING):
-        await capture._write("message", datetime.now(timezone.utc), "{}")
+    when = datetime.now(timezone.utc)
+    with caplog.at_level(logging.DEBUG):
+        for _ in range(5):
+            await capture._write("message", when, "{}")
 
-    assert any(
-        record.levelno == logging.WARNING
-        and "capture write failed" in record.getMessage()
-        for record in caplog.records
-    )
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1, "five failures, one opening warning"
+        assert "capture write failed" in warnings[0].getMessage()
+        assert "ConnectionError" in warnings[0].getMessage()
+
+        # the middle of the run is quiet, but not silent to a debug reader
+        caplog.clear()
+        await capture._write("message", when, "{}")
+        assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+        assert any(
+            r.levelno == logging.DEBUG and "capture write failed" in r.getMessage()
+            for r in caplog.records
+        )
+
+        # the first write that lands closes the gap, with the count
+        async def lands(*args, **kwargs):
+            return True
+
+        monkeypatch.setattr(flapping, "save_captured_event", lands)
+        caplog.clear()
+        await capture._write("message", when, "{}")
+        closing = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(closing) == 1
+        assert "gap closed" in closing[0].getMessage()
+        assert "6 row(s) were lost" in closing[0].getMessage()
+
+        # and a healthy write after a closed gap says nothing at all
+        caplog.clear()
+        await capture._write("message", when, "{}")
+        assert [r for r in caplog.records if r.name == "root"] == []
 
 
-async def test_a_capture_row_dropped_for_a_missing_pool_is_a_warning(caplog):
-    """The body's own guard, reached only in a race (the retry decorator
-    reconnects first) — and when it is reached the row is dropped with no
-    exception, so this warning is the only evidence of the gap. Called
-    undecorated for exactly that reason."""
+async def test_a_row_dropped_for_a_missing_pool_opens_the_gap_too(caplog, monkeypatch):
+    """The body's own guard returns False without raising (the retry wrapper
+    reconnects first, so it is mostly a race). The tap reads that False as a gap
+    and marks it at the edges like any other — which is why the body's own line
+    can stay at debug rather than warning once per dropped row."""
 
     pool_less = database.FaebotDatabase()
     assert pool_less.pool is None
     save = getattr(database.FaebotDatabase.save_captured_event, "__wrapped__")
 
-    with caplog.at_level(logging.WARNING):
-        saved = await save(pool_less, "message", datetime.now(timezone.utc), "{}")
+    async def drops(*args, **kwargs):
+        return await save(pool_less, *args, **kwargs)
 
-    assert saved is False
-    assert any(
-        record.levelno == logging.WARNING
-        and "cannot save captured event" in record.getMessage()
-        for record in caplog.records
+    monkeypatch.setattr(
+        capture, "_database", SimpleNamespace(save_captured_event=drops)
+    )
+
+    when = datetime.now(timezone.utc)
+    caplog.set_level(logging.DEBUG)
+    await capture._write("message", when, "{}")
+    await capture._write("message", when, "{}")
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "no database pool" in warnings[0].getMessage()
+
+    # the body's own line is a debug whisper, not a second warning
+    assert all(
+        "cannot save captured event" not in r.getMessage() or r.levelno == logging.DEBUG
+        for r in caplog.records
     )

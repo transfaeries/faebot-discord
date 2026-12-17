@@ -486,9 +486,10 @@ class FaebotDatabase:
         """
         if not self.pool:
             # The retry wrapper reconnects before this runs, so this is mostly a
-            # race guard — and when it does fire the row is dropped with no
-            # exception, so this warning is the only evidence of the gap.
-            logging.warning("No database pool - cannot save captured event")
+            # race guard. It returns False rather than raising, and the tap reads
+            # that as a gap and marks it at the gap's edges — so this line stays
+            # at debug; a warning here would fire once per dropped row.
+            logging.debug("No database pool - cannot save captured event")
             return False
 
         async with self.pool.acquire() as conn:

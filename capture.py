@@ -15,11 +15,15 @@ Design rules (load-bearing — this runs inside the LIVE bot on fly):
     CAPTURE_RAW=0 additionally disables just the raw gateway-frame catch-all
     if its volume gets silly.
   * **Never breaks the bot.** Every extraction + write is wrapped; a failure is
-    swallowed, never raised into the bot. The WRITE path logs at warning, because
-    a write that did not land is a gap in the corpus and a gap must be visible;
-    an extraction failure (a serialiser) stays at debug, since a broken serialiser
-    is a bug the tests are for. Writes are fired as background tasks so a slow
-    or dormant database can never delay faebot's reply path.
+    swallowed, never raised into the bot. A gap in the corpus is marked at both
+    EDGES and only there: the first failed write of a run logs a warning naming
+    the kind and the error, the rest of the run stays at debug, and the first
+    write that lands closes it with the number of rows the gap lost. One warning
+    per row would bury the line that says when the gap began, exactly when
+    someone needs to read the journal. An extraction failure (a serialiser) stays
+    at debug: a broken serialiser is a bug, and the tests are its witness.
+    Writes are fired as background tasks so a slow or dormant database can
+    never delay faebot's reply path.
   * **Faithful & maximalist.** We record raw fields verbatim, drop nothing, and
     interpret nothing. The raw socket catch-all captures gateway events we never
     coded for — the bitter-lesson discipline.
@@ -100,14 +104,62 @@ async def _write(kind: str, captured_at: datetime.datetime, payload_json: str) -
     try:
         if _database is None:  # is_enabled() already checked; this appeases mypy
             return
-        await _database.save_captured_event(kind, captured_at, payload_json)
+        landed = await _database.save_captured_event(kind, captured_at, payload_json)
     except Exception as error:
-        # Never raised into the bot, but never whispered either: this is a row
-        # the corpus does not have, and a silent gap is the one failure the
-        # capture tap exists to make impossible.
-        logging.warning(
-            "capture write failed (%s): %s: %s", kind, type(error).__name__, error
-        )
+        _gap_begin(kind, f"{type(error).__name__}: {error}")
+        return
+    if landed is False:
+        # The body dropped the row without raising at all (no pool).
+        _gap_begin(kind, "no database pool")
+        return
+    _gap_end()
+
+
+# ------------------------------------------------------------------ the gap
+# A real outage drops thousands of rows (the tap records every frame, typing
+# event and presence row). One warning per row would bury the first line — the
+# one that says when the gap began — at the moment someone needs to read the
+# journal. So the run is marked at its two edges and nowhere else, and the
+# closing edge carries the count a later reader of the corpus needs. No timer:
+# the edges are writes.
+_gap_open = False
+_gap_rows = 0
+_gap_kind = ""
+_gap_error = ""
+
+
+def _gap_begin(kind: str, reason: str) -> None:
+    global _gap_open, _gap_rows, _gap_kind, _gap_error
+    _gap_rows += 1
+    if _gap_open:
+        logging.debug("capture write failed (%s): %s", kind, reason)
+        return
+    _gap_open = True
+    _gap_kind = kind
+    _gap_error = reason
+    logging.warning(
+        "capture write failed (%s): %s — the corpus has a gap from here; "
+        "further failures stay quiet until a write lands",
+        kind,
+        reason,
+    )
+
+
+def _gap_end() -> None:
+    global _gap_open, _gap_rows, _gap_kind, _gap_error
+    if not _gap_open:
+        return
+    logging.warning(
+        "capture writes are landing again — the gap closed; %d row(s) were lost "
+        "(the run began with %s: %s)",
+        _gap_rows,
+        _gap_kind,
+        _gap_error,
+    )
+    _gap_open = False
+    _gap_rows = 0
+    _gap_kind = ""
+    _gap_error = ""
 
 
 # --- serialisers (lifted from spike01_listener — proven shapes) -----------------
