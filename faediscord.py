@@ -252,8 +252,12 @@ class Faebot(discord.Client):
         house with its seams, the anchor files, the commons, the roster,
         the clock."""
         conversation = self.conversations[conversation_id]
+        # what this room's model setting comes to right now — the model, the
+        # wire it is asked for on, and whether another model is standing in
+        answering = generation.route(conversation.get("model", self.model))
         stamped = Stamped(
-            model=conversation.get("model", self.model),
+            model=answering.said,
+            lines=(answering.catch_line,) if answering.catch_line else (),
             memory=conversation.get("history_length", 0),
             silence=desk_verbs.PASS.name,
             silence_is_a_verb=True,
@@ -1407,7 +1411,35 @@ class Faebot(discord.Client):
             "pass": pass_,
         }
         while True:
-            completion = await self._generate_reply(prompt, message, conversation_id)
+            try:
+                completion = await self._generate_reply(
+                    prompt, message, conversation_id
+                )
+            except generation.AllowanceSpent as spent:
+                # Her model's wire has spent its allowance, found on this very
+                # call. She is told before the model that stands in is asked —
+                # a labeled line behind the desk, in the machinery's name —
+                # and the turn goes on. Every desk after this one says it too,
+                # until the wire answers again.
+                logging.warning(
+                    f"allowance spent for {conversation_id}: answered by "
+                    f"{spent.caught.said}"
+                )
+                capture.record_faebot_error(
+                    message.channel,
+                    spent.caught.catch_line,
+                    conversation_id=conversation_id,
+                    model=spent.caught.setting,
+                    elapsed=spent.elapsed,
+                    caught_by=spent.caught.model,
+                )
+                prompt = prompt.after(
+                    {
+                        "role": "user",
+                        "content": f"{MACHINERY} {spent.caught.catch_line}.",
+                    }
+                )
+                continue
             if completion is None:
                 return None
             elapsed += completion.elapsed
@@ -1858,6 +1890,8 @@ class Faebot(discord.Client):
             )
         try:
             return await generation.generate(self.session, prompt, model)
+        except generation.AllowanceSpent:
+            raise  # not a failure of the call: the turn tells her and goes on
         except generation.GenerationFailed as failure:
             logging.error(
                 f"generation failed for {conversation_id} after {failure.elapsed:.0f}s: {failure.reason}"

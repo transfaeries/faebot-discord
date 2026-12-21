@@ -43,6 +43,7 @@ class FakeSession:
 
     def post(self, url, headers, json, timeout):
         self.calls.append(json)
+        self.sent = getattr(self, "sent", []) + [(url, headers)]
         item = self.script.pop(0)
         if isinstance(item, Exception):
             raise item
@@ -504,3 +505,112 @@ class TestTheTurnOnTheWire:
         completion = await generation.generate(session, "p", "m")
         assert completion.message["content"] == "there"
         assert completion.calls == []
+
+
+# --- the wires: where a model is asked for, and who answers when one is spent
+
+
+# the wire's own words when the subscription's allowance is used up
+SPENT = (
+    '{"message":"Weekly included input token limit exceeded. Enable \\"Use '
+    'balance after limits\\" …","type":"rate_limit_error",'
+    '"code":"weekly_included_input_token_limit_exceeded","status":429}'
+)
+
+
+@pytest.fixture
+def no_wire_spent(monkeypatch):
+    monkeypatch.setattr(generation, "_spent_until", {})
+    monkeypatch.setattr(generation, "RATE_LIMIT_RETRY_DELAY", 0)
+    monkeypatch.setattr(generation, "RETRY_DELAY", 0)
+
+
+class TestTheWires:
+    def test_a_setting_with_no_wire_named_is_openrouters_as_ever(self, no_wire_spent):
+        answering = generation.route("moonshotai/kimi-k3")
+        assert answering.wire is generation.OPENROUTER
+        assert answering.model == "moonshotai/kimi-k3"
+        assert answering.said == "moonshotai/kimi-k3"  # the desk line, unchanged
+        assert answering.catch_line == ""
+
+    def test_a_setting_may_name_its_wire_and_the_model_keeps_its_own_colons(
+        self, no_wire_spent
+    ):
+        answering = generation.route("nanogpt:z-ai/glm-5.3:thinking")
+        assert answering.wire is generation.NANOGPT
+        assert answering.model == "z-ai/glm-5.3:thinking"
+        assert answering.said == "z-ai/glm-5.3:thinking (through NanoGPT)"
+        # a colon that names no wire is part of the model
+        assert generation.route("z-ai/glm-5.3:free").model == "z-ai/glm-5.3:free"
+
+    @pytest.mark.asyncio
+    async def test_another_wire_gets_the_same_desk_and_none_of_openrouters_own_fields(
+        self, no_wire_spent, monkeypatch
+    ):
+        monkeypatch.setenv("NANOGPT_KEY", "nano-key")
+        session = FakeSession([openrouter("hi", reasoning="a thought")])
+        prompt = generation.Prompt(
+            system="frame", user="furniture", tools=({"type": "function"},)
+        )
+        completion = await generation.generate(
+            session, prompt, "nanogpt:z-ai/glm-5.3:thinking"
+        )
+        (url, headers), payload = session.sent[0], session.calls[0]
+        assert url == "https://nano-gpt.com/api/v1/chat/completions"
+        assert headers["Authorization"] == "Bearer nano-key"
+        assert payload["model"] == "z-ai/glm-5.3:thinking"
+        assert payload["messages"] == prompt.messages()
+        assert payload["tools"] == [{"type": "function"}]
+        assert "provider" not in payload and "reasoning" not in payload
+        assert completion.text == "hi" and completion.reasoning == "a thought"
+        assert completion.wire == "nanogpt"
+        assert completion.capture_meta()["wire"] == "nanogpt"
+
+    @pytest.mark.asyncio
+    async def test_a_spent_allowance_is_not_retried_it_hands_back_who_answers(
+        self, no_wire_spent
+    ):
+        session = FakeSession([FakeResponse(status=429, text=SPENT)])
+        with pytest.raises(generation.AllowanceSpent) as spent:
+            await generation.generate(session, "p", "nanogpt:z-ai/glm-5.3:thinking")
+        assert len(session.calls) == 1  # asked once; the wire would say it again
+        caught = spent.value.caught
+        assert caught.wire is generation.OPENROUTER
+        assert caught.model == generation.CATCH_MODEL
+        assert caught.catch_line == (
+            "the subscription's allowance for z-ai/glm-5.3:thinking is spent; until "
+            f"it resets you are being answered by {generation.CATCH_MODEL} on "
+            "OpenRouter instead"
+        )
+        assert caught.said == f"{generation.CATCH_MODEL} (through OpenRouter)"
+
+    @pytest.mark.asyncio
+    async def test_while_spent_the_room_is_answered_by_the_catch_and_then_its_own_again(
+        self, no_wire_spent, monkeypatch
+    ):
+        setting = "nanogpt:z-ai/glm-5.3:thinking"
+        session = FakeSession([FakeResponse(status=429, text=SPENT), openrouter("ok")])
+        with pytest.raises(generation.AllowanceSpent):
+            await generation.generate(session, "p", setting)
+        completion = await generation.generate(session, "p", setting)
+        assert completion.text == "ok" and completion.wire == "openrouter"
+        assert session.sent[1][0] == generation.OPENROUTER.url
+        assert session.calls[1]["model"] == generation.CATCH_MODEL
+        # another room, on OpenRouter all along, was never touched by any of it
+        assert generation.route("moonshotai/kimi-k3").catch_line == ""
+        # and when the wait is over, the setting's own wire is asked again
+        monkeypatch.setattr(
+            generation, "_spent_until", {"nanogpt": generation.time.monotonic() - 1}
+        )
+        assert generation.route(setting).wire is generation.NANOGPT
+
+    @pytest.mark.asyncio
+    async def test_an_ordinary_rate_limit_on_that_wire_is_only_a_rate_limit(
+        self, no_wire_spent
+    ):
+        session = FakeSession(
+            [FakeResponse(status=429, text="rate limited, slow down"), openrouter("ok")]
+        )
+        completion = await generation.generate(session, "p", "nanogpt:z-ai/glm-5.3")
+        assert completion.text == "ok" and len(session.calls) == 2
+        assert generation.route("nanogpt:z-ai/glm-5.3").catch_line == ""
