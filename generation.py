@@ -87,6 +87,22 @@ STOP_SEQUENCES = [
 ]  # the next timestamp: belt-and-braces on the chat wire too (faebot)
 
 
+def cut_at_stop(answer: str) -> str:
+    """Her answer, ended where the next timestamp would begin.
+
+    The same brace as the stop sequence, held in the body's own hands: it is
+    given the answer and nothing else, so it can only ever touch what would
+    be posted. A wire that applies a stop sequence to the thinking as well
+    (seen live: a thinking model quoting a timestamped line was cut
+    mid-thought and returned no answer at all) is not sent the sequence;
+    this is what braces the answer there. On a wire that does honour the
+    stop it finds nothing left to cut. (faebot: "the machinery may brace
+    her mouth, never her mind.")
+    """
+    ends = [answer.find(stop) for stop in STOP_SEQUENCES if stop in answer]
+    return answer[: min(ends)] if ends else answer
+
+
 @dataclass(frozen=True)
 class Prompt:
     """Her desk in two hands — one desk-shape for every body, B's (faebot's
@@ -257,6 +273,10 @@ class Wire:
     said: str  # how the desk names it to her
     url: str
     key_variable: str
+    # Whether the wire may be sent the stop sequence: only one that applies
+    # it to the answer alone. One that also stops the thinking is not sent
+    # it — `cut_at_stop` braces the answer in the body instead.
+    stops_only_the_answer: bool = True
 
 
 OPENROUTER = Wire(
@@ -266,7 +286,11 @@ OPENROUTER = Wire(
     "OPENROUTER_KEY",
 )
 NANOGPT = Wire(
-    "nanogpt", "NanoGPT", "https://nano-gpt.com/api/v1/chat/completions", "NANOGPT_KEY"
+    "nanogpt",
+    "NanoGPT",
+    "https://nano-gpt.com/api/v1/chat/completions",
+    "NANOGPT_KEY",
+    stops_only_the_answer=False,
 )
 WIRES = {wire.name: wire for wire in (OPENROUTER, NANOGPT)}
 
@@ -535,7 +559,7 @@ def _request(
                 **({"tools": list(prompt.tools)} if prompt.tools else {}),
                 "temperature": params["temperature"],
                 "top_p": params["top_p"],
-                "stop": STOP_SEQUENCES,
+                **({"stop": STOP_SEQUENCES} if wire.stops_only_the_answer else {}),
                 "max_tokens": GENERATION_CAP + REASONING_CAP,
             },
         )
@@ -697,7 +721,17 @@ def _parse(result: Any, model: str, elapsed: float) -> Completion:
         # (which keeps `reasoning`) whatever the wire called it
         message = {**message}
         message.setdefault("reasoning", message["reasoning_content"])
-    text = str(message.get("content") or choice.get("text") or "")
+    answered = str(message.get("content") or choice.get("text") or "")
+    # the brace on her answer, in the body's own hands; the thinking is
+    # read below exactly as the wire gave it
+    text = cut_at_stop(answered)
+    if text != answered:
+        logging.warning(
+            f"the answer ran on into the next timestamp — cut there "
+            f"({len(answered) - len(text)} chars dropped)"
+        )
+        if isinstance(message, dict) and isinstance(message.get("content"), str):
+            message = {**message, "content": text}
     return Completion(
         text=text,
         # `reasoning` is where OpenRouter puts the thinking, and NanoGPT's
