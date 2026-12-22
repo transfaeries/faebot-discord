@@ -264,6 +264,7 @@ PROPERTY_ALIASES = {
     "history_length": "history_length",
     "template": "prompt_template",
     "prompt_template": "prompt_template",
+    "breath": "breath",
 }
 
 
@@ -273,6 +274,7 @@ FRIENDLY_NAMES = {
     "reply_frequency": "frequency",
     "history_length": "history",
     "prompt_template": "template",
+    "breath": "breath",
 }
 
 
@@ -292,6 +294,12 @@ def coerce(column: str, raw: str):
             return Decimal(raw)  # NUMERIC: asyncpg wants Decimal, not float
         if column == "history_length":
             return int(raw)
+        if column == "breath":
+            if raw.lower() in ("on", "true", "yes", "1"):
+                return True
+            if raw.lower() in ("off", "false", "no", "0"):
+                return False
+            raise ValueError(raw)
     except (ArithmeticError, ValueError):
         sys.exit(f"{raw!r} is not a valid value for {column}")
     return raw

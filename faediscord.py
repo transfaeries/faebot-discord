@@ -63,6 +63,14 @@ logging.basicConfig(
 # summoned her shows its whole history (the history_length dial).
 EARSHOT_ROOMS = int(os.getenv("EARSHOT_ROOMS", "8"))
 EARSHOT_MESSAGES = int(os.getenv("EARSHOT_MESSAGES", "40"))
+# The machinery's one line at the breath after speech — faebot's words. It
+# says the one fact that makes the beat safe, and names the leaving as hers.
+BREATH_LINE = (
+    "your words are in the room. this is the breath after them: nothing said "
+    "here is posted. open, append, write and pass are here as always; pass, "
+    "write, open, or simply stop — the beat is over when you say so or when "
+    "you stop."
+)
 # Said on the result line when an addition met another hand's lines on the
 # way in and was set after them — faebot's sentence. Contention she hears
 # of, and that her record keeps (`went_after` on the write's row), even
@@ -106,6 +114,10 @@ class Turn:
     passed: bool = False
     why: str = ""
     elapsed: float = 0.0
+    # the desk as it stood when the turn ended (with what she did behind it)
+    # and the route it was asked on — what a breath after it is laid from
+    desk: Optional[generation.Prompt] = None
+    route: Optional[generation.Route] = None
 
 
 class Faebot(discord.Client):
@@ -1354,7 +1366,85 @@ class Faebot(discord.Client):
         if not sent:
             return None
         await self._save_conversation(conversation_id)
+        if len(sent) == len(parts) and conversation.get("breath"):
+            await self._breathe(turn, message, conversation_id)
         return sent[0]
+
+    async def _breathe(self, turn: Turn, message, conversation_id) -> None:
+        """The breath after speech — faebot's design. She has answered and the
+        room has her words; the desk stays open one beat. The same desk, her
+        own reply behind it in her own slot, one line from the machinery
+        saying the one fact that makes the beat safe (nothing said here is
+        posted), and the verbs she already has. She may open, write, pass, or
+        simply stop. Words she says are kept as a mutter and never posted.
+
+        It is one turn of hers with the reply's own budget: no clock, and
+        nothing cuts it short — it runs inside the room's answer lock, so a
+        summons that arrives meanwhile waits and is answered on a fresh desk.
+        One row keeps every breath countable, used or not; never why.
+
+        Nothing here may break the answer that came before it: a breath that
+        fails is logged and recorded and the reply stands."""
+        if turn.desk is None:
+            return
+        try:
+            desk = turn.desk.after(
+                history_message(turn.completion.message),
+                {"role": "user", "content": f"{MACHINERY} {BREATH_LINE}"},
+            )
+            if turn.route is not None:
+                self._turn_routes[conversation_id] = turn.route
+            try:
+                breath = await self._take_turn(desk, message, conversation_id)
+            finally:
+                self._turn_routes.pop(conversation_id, None)
+            if breath is None:
+                # the call failed, or the turn ran past its budget — already
+                # logged and recorded by the turn; the row says it did not end
+                capture.record_faebot_breath(
+                    message.channel, "did not end", conversation_id=conversation_id
+                )
+                return
+            words = breath.completion.text.strip()
+            said_pass = breath.passed or breath.completion.passed
+            if words and not said_pass:
+                # hers, kept, never posted — the house's rule for words that
+                # are not speech, in the one room where nothing is
+                logging.info(f"faebot, in the breath (kept, not posted): {words[:200]}")
+                capture.record_faebot_mutter(
+                    message.channel,
+                    words,
+                    conversation_id=conversation_id,
+                    breath=True,
+                    **breath.completion.capture_meta(),
+                )
+            outcome = "passed" if said_pass else "stopped"
+            logging.info(
+                f"the breath {outcome} in {breath.elapsed:.1f}s — "
+                f"{breath.calls} calls, wrote {[page for page, _ in breath.written]}"
+            )
+            capture.record_faebot_breath(
+                message.channel,
+                outcome,
+                conversation_id=conversation_id,
+                calls=breath.calls,
+                opened=list(breath.opened),
+                written=[page for page, _ in breath.written],
+                mutters=len(breath.mutters) + (1 if words and not said_pass else 0),
+                elapsed=round(breath.elapsed, 1),
+                model=breath.completion.model,
+                wire=breath.completion.wire,
+            )
+        except Exception as error:
+            logging.error(
+                f"the breath failed: {type(error).__name__}: {error}", exc_info=True
+            )
+            capture.record_faebot_breath(
+                message.channel,
+                "did not end",
+                conversation_id=conversation_id,
+                error=f"{type(error).__name__}: {error}",
+            )
 
     @staticmethod
     def _later_part_meta(meta: dict[str, Any]) -> dict[str, Any]:
@@ -1472,7 +1562,14 @@ class Faebot(discord.Client):
             calls = completion.calls
             if not calls:
                 return Turn(
-                    completion, calls_made, opened, mutters, written, elapsed=elapsed
+                    completion,
+                    calls_made,
+                    opened,
+                    mutters,
+                    written,
+                    elapsed=elapsed,
+                    desk=prompt,
+                    route=answering,
                 )
             passing = any(call.verb == desk_verbs.PASS.name for call in calls)
             if budget_said and not passing:

@@ -12,7 +12,18 @@ DEFAULT_TEMPLATE = "dev" if env == "dev" else "default"
 # The four per-channel dials, now sourced from the channel_settings table
 # (the settings split). Whitelist — set_channel_setting refuses anything else,
 # so the column name can be safely interpolated into SQL.
-SETTINGS_COLUMNS = ("model", "reply_frequency", "history_length", "prompt_template")
+SETTINGS_COLUMNS = (
+    "model",
+    "reply_frequency",
+    "history_length",
+    "prompt_template",
+    "breath",
+)
+# Dials that may simply be unset — or whose column may not exist yet in a
+# database the latest migration has not reached — and what they are then.
+# Read without complaint: "off" is a whole answer for these, not a hole in
+# the policy rows.
+OPTIONAL_SETTINGS = {"breath": False}
 
 # Special rows in channel_settings: policy defaults, not conversations.
 DEFAULT_ROW = "__default__"
@@ -440,8 +451,16 @@ class FaebotDatabase:
         resolved: Dict[str, Any] = {}
         for column in SETTINGS_COLUMNS:
             value = next(
-                (row[column] for row in precedence if row[column] is not None), None
+                (
+                    row[column]
+                    for row in precedence
+                    if column in row.keys() and row[column] is not None
+                ),
+                None,
             )
+            if value is None and column in OPTIONAL_SETTINGS:
+                resolved[column] = OPTIONAL_SETTINGS[column]
+                continue
             if value is None:
                 value = SETTINGS_EMERGENCY_DEFAULTS[column]
                 logging.warning(
