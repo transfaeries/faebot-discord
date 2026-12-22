@@ -510,6 +510,25 @@ def record_faebot_mutter(channel: Any, text: str, **meta: Any) -> None:
         )
 
 
+def record_faebot_breath(channel: Any, outcome: str, **meta: Any) -> None:
+    """The breath after speech: once she had answered a room, the desk stayed
+    open one beat with nothing she said going to the room. One row per
+    breath, always — `outcome` is how it ended ("passed", "stopped", or
+    "did not end"), and `calls`, `opened`, `written`, `mutters` and
+    `elapsed` ride in `meta`. Never why: the why of her quiet is hers. What
+    she wrote in a breath keeps its own rows; this one makes every breath
+    countable, used or not."""
+    if not is_enabled():
+        return
+    try:
+        record(
+            "faebot_breath",
+            {"channel": serialize_channel(channel), "outcome": outcome, **meta},
+        )
+    except Exception as err:
+        logging.debug("capture faebot_breath failed: %s: %s", type(err).__name__, err)
+
+
 def record_faebot_caught(channel: Any, told: str, **meta: Any) -> None:
     """The model a room is set to could not answer because its wire's
     allowance was spent, and the turn was handed to another model. Not a

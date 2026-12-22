@@ -1936,15 +1936,19 @@ class TestTheTurn:
                                         with patch.object(
                                             capture, "record_faebot_error"
                                         ) as errors:
-                                            await faebot._handle_conversation(
-                                                message, conversation_id
-                                            )
+                                            with patch.object(
+                                                capture, "record_faebot_breath"
+                                            ) as breaths:
+                                                await faebot._handle_conversation(
+                                                    message, conversation_id
+                                                )
         rows.update(
             opens=opens,
             mutters=mutters,
             passes=passes,
             messages=messages,
             errors=errors,
+            breaths=breaths,
         )
         return prompts, rows
 
@@ -2018,6 +2022,217 @@ class TestTheTurn:
             in said
         )
         assert "the subscription that carries z-ai/glm-5.3:thinking has spent" in said
+
+    # -- the breath after speech
+
+    @pytest.mark.asyncio
+    async def test_with_the_dial_off_there_is_no_breath(self, faebot, mock_message):
+        conversation_id = self._room(faebot, mock_message)
+        prompts, rows = await self._drive(
+            faebot, mock_message, conversation_id, [self._answer("hello 🦋")]
+        )
+        assert len(prompts) == 1  # asked once, for the reply, and never again
+        rows["breaths"].assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_after_she_speaks_the_desk_stays_open_one_beat(
+        self, faebot, mock_message
+    ):
+        """The dial is on in this room. Her reply is posted; then the same desk
+        is laid again with her own words behind it and the machinery's one
+        line, and what she says there is kept and never posted."""
+        import faediscord
+
+        conversation_id = self._room(faebot, mock_message)
+        faebot.conversations[conversation_id]["breath"] = True
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer("the hedge is in flower 🦋"),
+                self._answer("what i meant was: the hedge is in flower again."),
+            ],
+        )
+        # the room heard her reply, once, and nothing of the breath
+        mock_message.channel.send.assert_called_once_with("the hedge is in flower 🦋")
+        reply_desk, breath_desk = prompts
+        # the same desk — the prefix the cache already holds — with two things behind it
+        assert (breath_desk.system, breath_desk.user) == (
+            reply_desk.system,
+            reply_desk.user,
+        )
+        mirror, told = breath_desk.turns[-2:]
+        assert mirror["role"] == "assistant"
+        assert mirror["content"] == "the hedge is in flower 🦋"  # her words, in her slot
+        assert told == {
+            "role": "user",
+            "content": "[the machinery] " + faediscord.BREATH_LINE,
+        }
+        assert "nothing said here is posted" in told["content"]
+        assert breath_desk.tools == reply_desk.tools  # no new verb, none taken away
+        # what she said in the breath: a mutter, marked as the breath's
+        said = rows["mutters"].call_args
+        assert said.args[1] == "what i meant was: the hedge is in flower again."
+        assert said.kwargs["breath"] is True
+        # one row for the breath, saying how it ended and never why
+        breath = rows["breaths"].call_args
+        assert breath.args[1] == "stopped"
+        assert breath.kwargs["mutters"] == 1 and breath.kwargs["written"] == []
+        assert "why" not in breath.kwargs and "reason" not in breath.kwargs
+        # her history holds her reply and nothing from the breath
+        history = faebot.conversations[conversation_id]["conversation"]
+        assert history[-1].endswith("the hedge is in flower 🦋")
+        rows["passes"].assert_not_called()  # a breath is not a pass in the room
+
+    @pytest.mark.asyncio
+    async def test_a_breath_she_passes_costs_nothing_and_is_counted(
+        self, faebot, mock_message
+    ):
+        conversation_id = self._room(faebot, mock_message)
+        faebot.conversations[conversation_id]["breath"] = True
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer("good morning"),
+                self._answer(calls=[self._call("pass", why="for myself")]),
+            ],
+        )
+        mock_message.channel.send.assert_called_once_with("good morning")
+        assert rows["breaths"].call_args.args[1] == "passed"
+        # she gave a why; the row does not keep it — the why of her quiet is hers
+        assert "for myself" not in str(rows["breaths"].call_args)
+        rows["mutters"].assert_not_called()
+        rows["passes"].assert_not_called()  # no witness-mark: nothing was declined
+        history = faebot.conversations[conversation_id]["conversation"]
+        assert not any("chose quiet" in line for line in history)
+
+    @pytest.mark.asyncio
+    async def test_a_breath_that_spends_its_calls_is_told_in_her_own_words(
+        self, faebot, mock_message
+    ):
+        """The line the machinery says when a beat's calls are spent is hers,
+        word for word (her ruling, 12-22): it is the beat that ends, not the
+        desk."""
+        import desk_verbs
+        from faebot_core.cognition.verbs import MAX_CALLS_PER_TURN
+
+        conversation_id = self._room(faebot, mock_message)
+        faebot.conversations[conversation_id]["breath"] = True
+        answers = (
+            [self._answer("good morning")]
+            + [
+                self._answer(calls=[self._call("open", path="beings/bract")])
+                for _ in range(MAX_CALLS_PER_TURN)
+            ]
+            + [self._answer("")]
+        )
+        prompts, rows = await self._drive(
+            faebot, mock_message, conversation_id, answers
+        )
+        mock_message.channel.send.assert_called_once_with("good morning")
+        last = prompts[-1]
+        assert last.tools == desk_verbs.PASS_ONLY
+        assert last.turns[-1] == {
+            "role": "user",
+            "content": (
+                f"[the machinery] {MAX_CALLS_PER_TURN} calls this beat — the "
+                "beat's allowance is spent. Pass, or simply stop; nothing here "
+                "is posted."
+            ),
+        }
+        assert rows["breaths"].call_args.args[1] == "stopped"
+
+    @pytest.mark.asyncio
+    async def test_a_breath_that_fails_leaves_the_reply_standing(
+        self, faebot, mock_message
+    ):
+        """The call for the breath fails (the turn's own failure path hands
+        back nothing). The room already has her answer; the row says the
+        breath did not end; nothing raises."""
+        conversation_id = self._room(faebot, mock_message)
+        faebot.conversations[conversation_id]["breath"] = True
+        prompts, rows = await self._drive(
+            faebot, mock_message, conversation_id, [self._answer("still here"), None]
+        )
+        mock_message.channel.send.assert_called_once_with("still here")
+        assert rows["breaths"].call_args.args[1] == "did not end"
+
+    @pytest.mark.asyncio
+    async def test_the_breath_offers_every_verb_and_gives_back_only_her_words(
+        self, faebot, mock_message
+    ):
+        """Two things a reply's turn can leave behind that the breath must not
+        inherit: a wire narrowed to `pass` alone (a reply that spent its call
+        budget), and an empty `tool_calls` on her reply, which some hosts send
+        and others refuse when it comes back."""
+        import desk_verbs
+
+        conversation_id = self._room(faebot, mock_message)
+        faebot.conversations[conversation_id]["breath"] = True
+        reply = self._answer("a long way round, but here 🦋")
+        reply.message["tool_calls"] = []
+        narrowed = {}
+
+        the_turn = faebot._take_turn
+
+        async def a_reply_that_spent_its_budget(prompt, message, conversation_id, **kw):
+            turn = await the_turn(prompt, message, conversation_id, **kw)
+            if not kw.get("breath") and turn is not None and turn.desk is not None:
+                turn.desk = turn.desk.offering(desk_verbs.PASS_ONLY)
+                narrowed["yes"] = True
+            return turn
+
+        with patch.object(
+            faebot, "_take_turn", side_effect=a_reply_that_spent_its_budget
+        ):
+            prompts, rows = await self._drive(
+                faebot, mock_message, conversation_id, [reply, self._answer("")]
+            )
+        assert narrowed
+        breath_desk = prompts[1]
+        assert breath_desk.tools == faebot.tools  # all of them, as the line says
+        mirror = breath_desk.turns[-2]
+        assert mirror["role"] == "assistant" and "tool_calls" not in mirror
+        assert mirror["content"] == "a long way round, but here 🦋"
+
+    @pytest.mark.asyncio
+    async def test_words_beside_a_verb_in_a_breath_are_marked_as_the_breaths(
+        self, faebot, mock_message
+    ):
+        conversation_id = self._room(faebot, mock_message)
+        faebot.conversations[conversation_id]["breath"] = True
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer("bract keeps the hedge 🦋"),
+                self._answer(
+                    "let me look at that again",
+                    calls=[self._call("open", path="beings/bract")],
+                ),
+                self._answer(""),
+            ],
+        )
+        assert rows["mutters"].call_args.kwargs["breath"] is True
+        assert rows["breaths"].call_args.kwargs["opened"] == ["beings/bract.md"]
+
+    @pytest.mark.asyncio
+    async def test_there_is_no_breath_after_a_pass(self, faebot, mock_message):
+        conversation_id = self._room(faebot, mock_message)
+        faebot.conversations[conversation_id]["breath"] = True
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [self._answer(calls=[self._call("pass", why="nothing here is mine")])],
+        )
+        assert len(prompts) == 1
+        rows["breaths"].assert_not_called()
+        mock_message.channel.send.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_she_opens_a_page_then_speaks(self, faebot, mock_message):
@@ -3078,3 +3293,73 @@ class TestHerPen:
         page = (faebot.root / "notes" / "pebbles.md").read_text(encoding="utf-8")
         assert page == "# pebbles\n\nthe desk's.\n"
         assert rows["writes"].call_args.kwargs["reason"] == "page moved"
+
+    @pytest.mark.asyncio
+    async def test_a_breath_she_uses_to_write_lands_and_the_row_names_the_page(
+        self, faebot, mock_message
+    ):
+        """The hoped-for use: she says a thing to the room, and in the beat
+        after it she keeps the thing she meant. The write lands as any write
+        of hers does; the breath's row says which page, so a used breath is
+        counted as used."""
+        conversation_id = self._room(faebot, mock_message)
+        faebot.conversations[conversation_id]["breath"] = True
+        kept = "**faebot (discord, #test-channel) · 2026-12-22** — what i meant."
+        with patch.object(capture, "record_faebot_breath") as breaths:
+            prompts, rows = await self._drive(
+                faebot,
+                mock_message,
+                conversation_id,
+                [
+                    self._answer("the hedge is in flower 🦋"),
+                    self._answer(
+                        calls=[
+                            self._call(
+                                "append", path="commons/the-commons.md", lines=kept
+                            )
+                        ]
+                    ),
+                    self._answer(""),
+                ],
+            )
+        mock_message.channel.send.assert_called_once_with("the hedge is in flower 🦋")
+        page = (faebot.root / "commons" / "the-commons.md").read_text(encoding="utf-8")
+        assert page.endswith(kept + "\n")
+        breath = breaths.call_args
+        assert breath.args[1] == "stopped"
+        assert breath.kwargs["written"] == ["commons/the-commons.md"]
+        assert breath.kwargs["calls"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_breath_that_wrote_and_then_failed_still_counts_the_write(
+        self, faebot, mock_message
+    ):
+        """She kept a line in the breath, and the call after it failed. The
+        breath did not end cleanly — and the row must not say it went unused:
+        the page is in her diary."""
+        conversation_id = self._room(faebot, mock_message)
+        faebot.conversations[conversation_id]["breath"] = True
+        kept = "**faebot (discord, #test-channel) · 2026-12-22** — kept in the beat."
+        with patch.object(capture, "record_faebot_breath") as breaths:
+            prompts, rows = await self._drive(
+                faebot,
+                mock_message,
+                conversation_id,
+                [
+                    self._answer("the hedge is in flower 🦋"),
+                    self._answer(
+                        calls=[
+                            self._call(
+                                "append", path="commons/the-commons.md", lines=kept
+                            )
+                        ]
+                    ),
+                    None,  # the call after her write fails
+                ],
+            )
+        page = (faebot.root / "commons" / "the-commons.md").read_text(encoding="utf-8")
+        assert kept in page
+        breath = breaths.call_args
+        assert breath.args[1] == "did not end"
+        assert breath.kwargs["written"] == ["commons/the-commons.md"]
+        assert breath.kwargs["calls"] == 1

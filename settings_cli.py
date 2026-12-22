@@ -144,6 +144,8 @@ def format_value(column: str, value) -> str:
         return "—"
     if column == "reply_frequency":
         return f"{float(value):.2f}"
+    if column == "breath":
+        return "on" if value else "off"
     return str(value)
 
 
@@ -153,7 +155,7 @@ async def show(environment: str, dm: bool) -> None:
         channels = await load_channels(database)
         overrides = await load_overrides(database)
 
-        header = f"{'channel':<24} {'id':<20} {'model':<22} {'freq':>6} {'hist':>5} {'template':<9} {'last activity':<16}"
+        header = f"{'channel':<24} {'id':<20} {'model':<22} {'freq':>6} {'hist':>5} {'template':<9} {'breath':<7} {'last activity':<16}"
 
         # Group by where the conversation lives: the answer to "which room is
         # this, really" — duplicate channel NAMES across servers are normal
@@ -206,7 +208,7 @@ async def show(environment: str, dm: bool) -> None:
                 cells = []
                 for column in SETTINGS_COLUMNS:
                     mark = "*" if own.get(column) is not None else "·"
-                    cells.append((mark, format_value(column, settings[column])))
+                    cells.append((mark, format_value(column, settings.get(column))))
                 name_cell = ("?" if not location_known else "") + channel["name"][:23]
                 print(
                     f"{name_cell:<24} {channel['id']:<20} "
@@ -214,6 +216,7 @@ async def show(environment: str, dm: bool) -> None:
                     f"{cells[1][0]}{cells[1][1]:>5} "
                     f"{cells[2][0]}{cells[2][1]:>4} "
                     f"{cells[3][0]}{cells[3][1][:8]:<8} "
+                    f"{cells[4][0]}{cells[4][1]:<6} "
                     f"{str(channel['last_updated'])[:16]:<16}"
                 )
 
@@ -225,7 +228,7 @@ async def show(environment: str, dm: bool) -> None:
                 print(f"{policy_id:<24} (missing! run migration 006)")
                 continue
             values = " ".join(
-                f"{column.split('_')[0]}={format_value(column, row[column])}"
+                f"{column.split('_')[0]}={format_value(column, row.get(column))}"
                 for column in SETTINGS_COLUMNS
             )
             print(f"{policy_id:<24} {values}")
@@ -264,6 +267,7 @@ PROPERTY_ALIASES = {
     "history_length": "history_length",
     "template": "prompt_template",
     "prompt_template": "prompt_template",
+    "breath": "breath",
 }
 
 
@@ -273,6 +277,7 @@ FRIENDLY_NAMES = {
     "reply_frequency": "frequency",
     "history_length": "history",
     "prompt_template": "template",
+    "breath": "breath",
 }
 
 
@@ -292,6 +297,12 @@ def coerce(column: str, raw: str):
             return Decimal(raw)  # NUMERIC: asyncpg wants Decimal, not float
         if column == "history_length":
             return int(raw)
+        if column == "breath":
+            if raw.lower() in ("on", "true", "yes", "1"):
+                return True
+            if raw.lower() in ("off", "false", "no", "0"):
+                return False
+            raise ValueError(raw)
     except (ArithmeticError, ValueError):
         sys.exit(f"{raw!r} is not a valid value for {column}")
     return raw
@@ -546,7 +557,7 @@ def main() -> None:
         help="conversation id (never the name — " "names duplicate across servers)",
     )
     write_common.add_argument(
-        "--property", help="model | frequency | history | template"
+        "--property", help="model | frequency | history | template | breath"
     )
 
     set_parser = subparsers.add_parser(
