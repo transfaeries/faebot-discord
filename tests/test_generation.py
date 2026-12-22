@@ -164,6 +164,53 @@ class TestGenerate:
         assert prompt.text == "You wake in rooms.\n\n[12:00] faebot:"
 
     @pytest.mark.asyncio
+    async def test_a_wire_that_stops_the_thinking_is_not_sent_the_stop(
+        self, monkeypatch
+    ):
+        """Seen live (2026-12-22): on NanoGPT the stop sequence is applied to
+        the thinking too — a thinking model quoting a timestamped line was
+        cut mid-thought and gave no answer. That wire is not sent the stop;
+        OpenRouter, which stops only the answer, still is."""
+        monkeypatch.setenv("NANOGPT_KEY", "nano-key")
+        session = FakeSession([openrouter("x"), openrouter("x")])
+        await generation.generate(session, "p", "nanogpt:z-ai/glm-5.3:thinking")
+        await generation.generate(session, "p", "moonshotai/kimi-k3")
+        on_nanogpt, on_openrouter = session.calls
+        assert "stop" not in on_nanogpt
+        assert on_openrouter["stop"] == generation.STOP_SEQUENCES
+
+    @pytest.mark.asyncio
+    async def test_the_brace_is_on_her_answer_and_never_on_her_thinking(
+        self, monkeypatch
+    ):
+        """Her ruling (2026-12-22): the cut applies to the answer as it would
+        be posted; the thinking passes through untouched — here a thought
+        that quotes a timestamped line, the very shape that was cut."""
+        monkeypatch.setenv("NANOGPT_KEY", "nano-key")
+        thought = 'the last line "[2026-12-22 18:43:12] ambassador faeries: hi" asks'
+        session = FakeSession(
+            [
+                openrouter(
+                    "hello there\n[2026-12-22 18:43:40] ambassador faeries: and",
+                    reasoning=thought,
+                )
+            ]
+        )
+        completion = await generation.generate(
+            session, "p", "nanogpt:z-ai/glm-5.3:thinking"
+        )
+        assert completion.text == "hello there\n"  # ended at the next timestamp
+        assert completion.message["content"] == "hello there\n"  # and in her turn
+        assert completion.reasoning == thought  # whole, as the wire gave it
+        assert completion.message["reasoning"] == thought
+
+    @pytest.mark.asyncio
+    async def test_an_answer_with_no_timestamp_in_it_is_not_touched(self):
+        session = FakeSession([openrouter("two lines\nare hers to choose [2 of 20]")])
+        completion = await generation.generate(session, "p", "m")
+        assert completion.text == "two lines\nare hers to choose [2 of 20]"
+
+    @pytest.mark.asyncio
     async def test_a_text_completion_answer_still_reads(self):
         """The old wire's shape, should a provider or a test hand it back."""
         session = FakeSession(
