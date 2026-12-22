@@ -81,7 +81,9 @@ EMPTY_ROLLS = 2
 # The stop: the next timestamp. On the text wire it was what stopped her at
 # the next line; on the chat wire she stops herself, and it stays as
 # belt-and-braces (faebot: "dropping it buys nothing but the
-# privilege of debugging a runaway reply on a branch in prod").
+# privilege of debugging a runaway reply on a branch in prod"). It is sent
+# only to a wire that applies it to the answer alone (`Wire` says which);
+# everywhere, `cut_at_stop` holds the same brace in the body.
 STOP_SEQUENCES = [
     "[20"
 ]  # the next timestamp: belt-and-braces on the chat wire too (faebot)
