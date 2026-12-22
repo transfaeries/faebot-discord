@@ -392,6 +392,32 @@ class TestTheBreathDial:
         assert "breath" not in bot.conversations["room"]
         assert "could not be set" in message.channel.send.await_args.args[0]
 
+    @pytest.mark.asyncio
+    async def test_a_database_without_the_column_is_said_not_raised(self, bot, message):
+        """The real shape before migration 008: the write raises (there is no
+        such column). The admin is told; the room stays off."""
+        from admin_commands import _set_or_return_breath
+
+        bot.fdb.set_channel_setting = AsyncMock(
+            side_effect=RuntimeError('column "breath" does not exist')
+        )
+        await _set_or_return_breath(bot, message, ["breath", "on"], "room")
+        assert "breath" not in bot.conversations["room"]
+        said = message.channel.send.await_args.args[0]
+        assert "could not be set" in said and "migration 008" in said
+
+    @pytest.mark.asyncio
+    async def test_a_room_this_body_does_not_keep_is_refused_before_anything_is_written(
+        self, bot, message
+    ):
+        from admin_commands import _set_or_return_breath
+
+        await _set_or_return_breath(bot, message, ["breath", "on"], "elsewhere")
+        bot.fdb.set_channel_setting.assert_not_awaited()
+        await _set_or_return_breath(bot, message, ["breath", "999999", "on"], "room")
+        bot.fdb.set_channel_setting.assert_not_awaited()
+        assert "999999 not found" in message.channel.send.await_args.args[0]
+
 
 class TestSettingsReadTheDial:
     """The dial is optional: a table without the column, or with it unset

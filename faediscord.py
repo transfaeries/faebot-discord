@@ -129,6 +129,8 @@ class Faebot(discord.Client):
         self.model: str = model
         # the route each room's turn in flight is holding (see `_take_turn`)
         self._turn_routes: Dict[str, generation.Route] = {}
+        # rooms whose breath after a reply is in flight (its rows are marked)
+        self._breathing: set[str] = set()
         self.debug_prompts = env == "dev"  # Store debug state in the bot instance
         self.fdb = FaebotDatabase()
         # faebot's diary: the frame she wakes to, the anchor files that ride
@@ -178,8 +180,8 @@ class Faebot(discord.Client):
         super().__init__(intents=intents, enable_debug_events=capture.RAW_ENABLED)
 
     async def _refresh_channel_settings(self, message, conversation_id):
-        """Pull this channel's four dials (model, reply_frequency,
-        history_length, prompt_template) from channel_settings into the
+        """Pull this channel's dials (model, reply_frequency, history_length,
+        prompt_template, breath) from channel_settings into the
         in-memory conversation dict.
 
         Called once per incoming message, before any setting is read — so an
@@ -1385,24 +1387,47 @@ class Faebot(discord.Client):
 
         Nothing here may break the answer that came before it: a breath that
         fails is logged and recorded and the reply stands."""
-        if turn.desk is None:
-            return
+        done: Dict[str, Any] = {}
         try:
+            if turn.desk is None:
+                raise RuntimeError("the reply's turn kept no desk to breathe on")
+            # her reply, given back as hers — only the words and the thinking;
+            # a reply calls no verbs, and an empty `tool_calls` some wires send
+            # along is refused by others when it comes back
+            mirror = {
+                key: value
+                for key, value in history_message(turn.completion.message).items()
+                if value and key != "tool_calls"
+            }
+            mirror.setdefault("role", "assistant")
             desk = turn.desk.after(
-                history_message(turn.completion.message),
+                mirror,
                 {"role": "user", "content": f"{MACHINERY} {BREATH_LINE}"},
-            )
+                # every verb she has, whatever the reply's turn ended with on
+                # offer (a reply that spent its budget ends with pass alone)
+            ).offering(self.tools)
             if turn.route is not None:
                 self._turn_routes[conversation_id] = turn.route
+            self._breathing.add(conversation_id)
             try:
-                breath = await self._take_turn(desk, message, conversation_id)
+                breath = await self._take_turn(
+                    desk, message, conversation_id, breath=True, done=done
+                )
             finally:
+                self._breathing.discard(conversation_id)
                 self._turn_routes.pop(conversation_id, None)
             if breath is None:
                 # the call failed, or the turn ran past its budget — already
-                # logged and recorded by the turn; the row says it did not end
+                # logged and recorded by the turn. The row says it did not
+                # end, and still says what she had done before it stopped.
                 capture.record_faebot_breath(
-                    message.channel, "did not end", conversation_id=conversation_id
+                    message.channel,
+                    "did not end",
+                    conversation_id=conversation_id,
+                    calls=done.get("calls", 0),
+                    opened=list(done.get("opened", {})),
+                    written=[page for page, _ in done.get("written", [])],
+                    mutters=len(done.get("mutters", [])),
                 )
                 return
             words = breath.completion.text.strip()
@@ -1443,6 +1468,10 @@ class Faebot(discord.Client):
                 message.channel,
                 "did not end",
                 conversation_id=conversation_id,
+                calls=done.get("calls", 0),
+                opened=list(done.get("opened", {})),
+                written=[page for page, _ in done.get("written", [])],
+                mutters=len(done.get("mutters", [])),
                 error=f"{type(error).__name__}: {error}",
             )
 
@@ -1477,7 +1506,15 @@ class Faebot(discord.Client):
             # Task was cancelled, which is expected when the response is ready
             pass
 
-    async def _take_turn(self, prompt, message, conversation_id) -> Optional[Turn]:
+    async def _take_turn(
+        self,
+        prompt,
+        message,
+        conversation_id,
+        *,
+        breath: bool = False,
+        done: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Turn]:
         """Her turn on the wire: she calls verbs until she answers in words
         with no call, or passes. Each answer goes back to the model as
         received and each result in the tool slot; words beside a call are a
@@ -1491,6 +1528,14 @@ class Faebot(discord.Client):
         calls_made = 0
         elapsed = 0.0
         budget_said = False
+        # `breath`: this is the beat after a reply, not a reply — nothing said
+        # reaches the room, and the machinery's words and rows say so.
+        # `done`: what she has done so far, where the caller can still read it
+        # if the turn ends with nothing to hand back (a failed call, a turn
+        # that would not end) — a write that landed stays counted.
+        marked: Dict[str, Any] = {"breath": True} if breath else {}
+        if done is not None:
+            done.update(opened=opened, mutters=mutters, written=written, calls=0)
 
         def open_page(path: str) -> str:
             return self._verb_open(path, opened, message, conversation_id)
@@ -1586,10 +1631,13 @@ class Faebot(discord.Client):
                     error,
                     conversation_id=conversation_id,
                     calls=calls_made,
+                    **marked,
                     **completion.capture_meta(),
                 )
                 return None
             calls_made += len(calls)
+            if done is not None:
+                done["calls"] = calls_made
             mutter = completion.text.strip()
             if mutter:
                 mutters.append(mutter)
@@ -1608,6 +1656,7 @@ class Faebot(discord.Client):
                     mutter,
                     conversation_id=conversation_id,
                     sentinel_beside_call=old_way,
+                    **marked,
                     **completion.capture_meta(),
                 )
             cut = completion.finish_reason == "length"
@@ -1669,8 +1718,11 @@ class Faebot(discord.Client):
                 )
                 prompt = prompt.after(
                     user_message(
-                        f"{MACHINERY} {calls_made} calls this turn — the desk stops "
-                        "here. Answer the room in words, or pass."
+                        f"{MACHINERY} {calls_made} calls this beat — the desk "
+                        "stops here. Pass, or simply stop; nothing here is posted."
+                        if breath
+                        else f"{MACHINERY} {calls_made} calls this turn — the desk "
+                        "stops here. Answer the room in words, or pass."
                     )
                 ).offering(desk_verbs.PASS_ONLY)
 
@@ -2036,6 +2088,7 @@ class Faebot(discord.Client):
                 prompt=getattr(prompt, "text", prompt),
                 model=asked,
                 elapsed=failure.elapsed,
+                **({"breath": True} if conversation_id in self._breathing else {}),
             )
             return None
 

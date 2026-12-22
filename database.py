@@ -9,7 +9,7 @@ from functools import wraps
 env = os.getenv("ENVIRONMENT", "dev").lower()
 DEFAULT_TEMPLATE = "dev" if env == "dev" else "default"
 
-# The four per-channel dials, now sourced from the channel_settings table
+# The per-channel dials, sourced from the channel_settings table
 # (the settings split). Whitelist — set_channel_setting refuses anything else,
 # so the column name can be safely interpolated into SQL.
 SETTINGS_COLUMNS = (
@@ -431,7 +431,7 @@ class FaebotDatabase:
                 "No database pool — serving emergency default settings for %s",
                 conversation_id,
             )
-            return dict(SETTINGS_EMERGENCY_DEFAULTS)
+            return {**OPTIONAL_SETTINGS, **SETTINGS_EMERGENCY_DEFAULTS}
 
         wanted_ids = [conversation_id]
         if is_dm:

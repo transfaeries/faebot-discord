@@ -146,16 +146,35 @@ async def _set_or_return_model(bot, message, message_tokens=None, conversation_i
 async def _set_or_return_breath(bot, message, message_tokens, conversation_id):
     """Turn the breath after speech on or off for a room, or say which it is. Usage: fae;breath [conversation_id] [on|off]"""
     target_id = conversation_id
-    if len(message_tokens) > 1 and message_tokens[1] in bot.conversations:
-        target_id = message_tokens[1]
-        message_tokens = [message_tokens[0]] + message_tokens[2:]
+    if len(message_tokens) > 1:
+        if message_tokens[1] in bot.conversations:
+            target_id = message_tokens[1]
+            message_tokens = [message_tokens[0]] + message_tokens[2:]
+        elif message_tokens[1].isdigit():
+            return await message.channel.send(
+                f"Conversation {message_tokens[1]} not found"
+            )
+    if target_id not in bot.conversations:
+        return await message.channel.send(
+            f"Conversation {target_id} is not one this body keeps"
+        )
     if len(message_tokens) > 1:
         word = message_tokens[1].lower()
         if word not in ("on", "off"):
             return await message.channel.send("The breath is either on or off")
-        if not await bot.fdb.set_channel_setting(target_id, "breath", word == "on"):
+        try:
+            taken = await bot.fdb.set_channel_setting(target_id, "breath", word == "on")
+        except Exception as error:
+            # a database the breath's migration has not reached has no such
+            # column: said plainly, and nothing turns on
+            logging.error(
+                f"fae;breath could not be set: {type(error).__name__}: {error}"
+            )
+            taken = False
+        if not taken:
             return await message.channel.send(
-                "The breath could not be set — the database did not take it"
+                "The breath could not be set — the database did not take it "
+                "(has migration 008 run?)"
             )
         bot.conversations[target_id]["breath"] = word == "on"
         logging.info(

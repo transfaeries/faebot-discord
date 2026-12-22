@@ -58,7 +58,8 @@ async def migrate() -> None:
         had = await conn.fetchval(
             """
             SELECT COUNT(*) FROM information_schema.columns
-            WHERE table_name = 'channel_settings' AND column_name = 'breath'
+            WHERE table_schema = current_schema()
+              AND table_name = 'channel_settings' AND column_name = 'breath'
             """
         )
         if had:
