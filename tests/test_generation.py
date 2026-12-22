@@ -579,8 +579,8 @@ class TestTheWires:
         assert caught.model == generation.CATCH_MODEL
         assert caught.catch_line == (
             "the subscription that carries z-ai/glm-5.3:thinking has spent its "
-            f"allowance; until it resets you are being answered by "
-            f"{generation.CATCH_MODEL} on OpenRouter instead"
+            "allowance; until it resets, this desk runs on "
+            f"{generation.CATCH_MODEL} through OpenRouter instead"
         )
         assert caught.said == f"{generation.CATCH_MODEL} (through OpenRouter)"
 

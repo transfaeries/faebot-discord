@@ -1999,8 +1999,8 @@ class TestTheTurn:
         assert told["role"] == "user"
         assert told["content"] == (
             "[the machinery] the subscription that carries z-ai/glm-5.3:thinking has "
-            "spent its allowance; until it resets you are being answered by "
-            f"{generation.CATCH_MODEL} on OpenRouter instead."
+            "spent its allowance; until it resets, this desk runs on "
+            f"{generation.CATCH_MODEL} through OpenRouter instead."
         )
         mock_message.channel.send.assert_called_once_with("still here 🦋")
         # kept in her record as what happened — a catch, not a turn that failed

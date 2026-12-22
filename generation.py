@@ -301,13 +301,15 @@ class Route:
 
     @property
     def catch_line(self) -> str:
-        """What she is told while caught — empty when she is not."""
+        """What she is told while caught — empty when she is not. Her own
+        wording: the desk "runs on" a model, as its first line says; a model
+        is what she speaks through, never someone who answers her."""
         if not self.caught_from:
             return ""
         return (
             f"the subscription that carries {self.caught_from} has spent its "
-            f"allowance; until it resets you are being answered by {self.model} "
-            f"on {self.wire.said} instead"
+            f"allowance; until it resets, this desk runs on {self.model} through "
+            f"{self.wire.said} instead"
         )
 
 
