@@ -11,6 +11,7 @@ with an empty payload or a failed call. No discord.py in here.
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 import asyncio
+import json
 import logging
 import os
 import re
@@ -191,6 +192,7 @@ class Completion:
     finish_reason: str = ""
     model: str = ""
     provider: str = ""
+    wire: str = ""  # which wire answered: "openrouter", "nanogpt"
     usage: dict[str, Any] = field(default_factory=dict)
     params: dict[str, Any] = field(default_factory=dict)
     attempts: int = 1
@@ -233,10 +235,129 @@ class Completion:
             "finish_reason": self.finish_reason,
             "model": self.model,
             "provider": self.provider,
+            "wire": self.wire,
             "params": self.params,
             "usage": self.usage,
             "attempts": self.attempts,
         }
+
+
+# ------------------------------------------------------------ the wires
+# Where a model is asked for. A room's model setting may name its wire in
+# front of the model — "nanogpt:z-ai/glm-5.3:thinking" — and a setting with
+# no such prefix is asked for on OpenRouter, as every setting was before.
+# The setting is per-room data changed while the body runs (`fae;model`, the
+# settings tool), so moving a room to another model or another wire, and
+# moving it back, is one word and no restart.
+
+
+@dataclass(frozen=True)
+class Wire:
+    name: str
+    said: str  # how the desk names it to her
+    url: str
+    key_variable: str
+
+
+OPENROUTER = Wire(
+    "openrouter",
+    "OpenRouter",
+    "https://openrouter.ai/api/v1/chat/completions",
+    "OPENROUTER_KEY",
+)
+NANOGPT = Wire(
+    "nanogpt", "NanoGPT", "https://nano-gpt.com/api/v1/chat/completions", "NANOGPT_KEY"
+)
+WIRES = {wire.name: wire for wire in (OPENROUTER, NANOGPT)}
+
+# A subscription wire has an allowance, and when it is spent the wire refuses
+# every call until it resets. She is not left silent for that: the room is
+# answered by the catch model on OpenRouter instead, and she is told so in
+# the moment — a change of what she is running on is never made unsaid.
+CATCH_MODEL = os.getenv("CATCH_MODEL", "moonshotai/kimi-k2.6")
+# How long a spent wire is left alone before it is asked again.
+SPENT_FOR = float(os.getenv("ALLOWANCE_RETRY_AFTER", "1800"))
+_spent_until: dict[str, float] = {}
+
+
+@dataclass(frozen=True)
+class Route:
+    """What a room's model setting comes to right now: which wire is asked,
+    for which model — and, when the setting's own wire has spent its
+    allowance, that this is the catch and what it stands in for."""
+
+    setting: str
+    wire: Wire
+    model: str
+    caught_from: str = ""  # the model she would be on, were its wire not spent
+
+    @property
+    def said(self) -> str:
+        """The desk's "you are running on …": the model, and the wire when it
+        is not the one every setting used to mean."""
+        if self.wire is OPENROUTER and not self.caught_from:
+            return self.model
+        return f"{self.model} (through {self.wire.said})"
+
+    @property
+    def catch_line(self) -> str:
+        """What she is told while caught — empty when she is not. Her own
+        wording: the desk "runs on" a model, as its first line says; a model
+        is what she speaks through, never someone who answers her."""
+        if not self.caught_from:
+            return ""
+        return (
+            f"the subscription that carries {self.caught_from} has spent its "
+            f"allowance; until it resets, this desk runs on {self.model} through "
+            f"{self.wire.said} instead"
+        )
+
+
+def _split(setting: str) -> tuple[Wire, str]:
+    name, _, rest = setting.partition(":")
+    if rest and name.lower() in WIRES:
+        return WIRES[name.lower()], rest
+    return OPENROUTER, setting
+
+
+def route(setting: str) -> Route:
+    """Where this model setting is asked for at this moment."""
+    wire, model = _split(setting)
+    if _spent_until.get(wire.name, 0.0) > time.monotonic():
+        return Route(setting, OPENROUTER, CATCH_MODEL, caught_from=model)
+    return Route(setting, wire, model)
+
+
+# The wire's own codes for "your included allowance is used up". Matched on
+# the code its error body carries, never on the prose around it: a plain
+# rate limit worded with "weekly" must not be told to her as a spent
+# subscription, nor send the room to a paid model for half an hour.
+SPENT_CODE = re.compile(r"^(daily|weekly|monthly)_included_\w*limit_exceeded$")
+
+
+def _allowance_is_spent(wire: Wire, failure: "GenerationFailed") -> bool:
+    """Not any rate limit (those pass in a moment), and not a missing balance
+    for a model the subscription doesn't include (a 402: a setting to fix,
+    which a catch would only hide and bill)."""
+    return (
+        wire is not OPENROUTER
+        and failure.status == 429
+        and bool(SPENT_CODE.match(failure.code))
+    )
+
+
+def _error_code(body: str) -> str:
+    """The `code` a wire's JSON error body names, top-level or under `error`."""
+    try:
+        said = json.loads(body)
+    except ValueError:
+        return ""
+    if isinstance(said, dict):
+        inner = said.get("error")
+        for holder in (said, inner if isinstance(inner, dict) else {}):
+            if isinstance(holder.get("code"), str) and holder["code"]:
+                return str(holder["code"])
+    return ""
 
 
 class GenerationFailed(Exception):
@@ -246,12 +367,18 @@ class GenerationFailed(Exception):
     silence: this is the call failing. Never spoken in faebot's voice."""
 
     def __init__(
-        self, reason: str, elapsed: float = 0.0, status: Optional[int] = None
+        self,
+        reason: str,
+        elapsed: float = 0.0,
+        status: Optional[int] = None,
+        code: str = "",
     ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.elapsed = elapsed
         self.status = status
+        # the wire's own name for what went wrong, when its error body gives one
+        self.code = code
 
     @property
     def is_rate_limit(self) -> bool:
@@ -262,21 +389,43 @@ class GenerationFailed(Exception):
         return self.status in UPSTREAM_DROP_STATUSES
 
 
+class AllowanceSpent(GenerationFailed):
+    """The setting's wire has spent its allowance. Nothing was answered. The
+    wire is left alone for a while, and `caught` is the route that answers
+    in its place — the caller tells her before it asks again."""
+
+    def __init__(self, failure: GenerationFailed, caught: Route) -> None:
+        super().__init__(failure.reason, failure.elapsed, failure.status, failure.code)
+        self.caught = caught
+
+
 async def generate(
-    session: aiohttp.ClientSession, prompt: "Prompt | str", model: str
+    session: aiohttp.ClientSession,
+    prompt: "Prompt | str",
+    model: str,
+    answering: Optional[Route] = None,
 ) -> Completion:
     """Ask the model for a Completion: retry a failed call once, roll again on
-    an empty answer channel. Raises GenerationFailed when the retry fails too."""
+    an empty answer channel. Raises GenerationFailed when the retry fails too.
+
+    `answering` is the route a turn already holds — the one its desk named —
+    so every call of that turn asks where the desk said, even if a spent
+    wire's wait runs out in the middle. Without it the setting is routed now."""
     if isinstance(prompt, str):
         prompt = Prompt(system="", user=prompt)
     params = {"temperature": TEMPERATURE, "top_p": TOP_P}
+    answering = answering or route(model)
     completion = Completion(text="")
     # Once she has acted this turn, an empty answer is her ending — she
     # looked, and chose nothing — not a drop to roll again (her ruling).
-    rolls = 1 if prompt.turns else EMPTY_ROLLS
+    # (A line from the machinery behind the desk is not her acting.)
+    acted = any(turn.get("role") == "assistant" for turn in prompt.turns)
+    rolls = 1 if acted else EMPTY_ROLLS
     for roll in range(1, rolls + 1):
-        completion = await _generate_with_retry(session, prompt, model, params)
-        completion = replace(completion, attempts=roll, params=dict(params))
+        completion = await _generate_with_retry(session, prompt, answering, params)
+        completion = replace(
+            completion, attempts=roll, params=dict(params), wire=answering.wire.name
+        )
         if not completion.is_empty:
             return completion
         logging.warning(
@@ -287,13 +436,36 @@ async def generate(
 
 
 async def _generate_with_retry(
-    session: aiohttp.ClientSession, prompt: Prompt, model: str, params: dict
+    session: aiohttp.ClientSession, prompt: Prompt, answering: Route, params: dict
 ) -> Completion:
-    providers = PROVIDERS
+    # the pinned providers are OpenRouter's own notion; another wire has none
+    providers = PROVIDERS if answering.wire is OPENROUTER else ()
     for attempt in range(1, ATTEMPTS + 1):
         try:
-            return await _generate_once(session, prompt, model, params, providers)
+            return await _generate_once(
+                session, prompt, answering.model, params, providers, answering.wire
+            )
         except GenerationFailed as failure:
+            if _allowance_is_spent(answering.wire, failure):
+                # not a failure to retry: the wire will say the same thing
+                # until it resets. Leave it be, and hand back who answers.
+                if SPENT_FOR > 0:
+                    _spent_until[answering.wire.name] = time.monotonic() + SPENT_FOR
+                logging.warning(
+                    f"{answering.wire.said}'s allowance is spent — {answering.setting} "
+                    f"is caught by {CATCH_MODEL} on OpenRouter"
+                    + (f"; asked again in {SPENT_FOR:.0f}s" if SPENT_FOR > 0 else "")
+                )
+                # built here, not looked up: whatever the wait is set to, the
+                # route handed back is the catch, so a turn is caught at most
+                # once and can never be sent round to the spent wire again
+                caught = Route(
+                    answering.setting,
+                    OPENROUTER,
+                    CATCH_MODEL,
+                    caught_from=answering.model,
+                )
+                raise AllowanceSpent(failure, caught) from None
             if attempt >= ATTEMPTS:
                 raise
             re_aim = failure.is_upstream_drop or failure.is_rate_limit
@@ -319,7 +491,11 @@ def _koboldcpp_url() -> Optional[str]:
 
 
 def _request(
-    prompt: Prompt, model: str, params: dict, providers: tuple[str, ...] = PROVIDERS
+    prompt: Prompt,
+    model: str,
+    params: dict,
+    providers: tuple[str, ...] = PROVIDERS,
+    wire: Wire = OPENROUTER,
 ) -> tuple[str, dict, dict]:
     """(url, headers, payload) for one chat-completion call — the desk as
     its turns (cut 1 of the switch, 2026-10-09); `providers` is how a retry
@@ -342,10 +518,31 @@ def _request(
                 "stop_sequence": STOP_SEQUENCES + ["\n\n"],
             },
         )
+    if wire is not OPENROUTER:
+        # A plain chat-completions wire: no provider pin (OpenRouter's own
+        # routing) and no reasoning budget (there the thinking is chosen by
+        # the model's name, e.g. a ":thinking" id) — the same desk, the same
+        # verbs, the same answer shape coming back.
+        return (
+            wire.url,
+            {
+                "Authorization": f"Bearer {os.getenv(wire.key_variable, '')}",
+                "Content-Type": "application/json",
+            },
+            {
+                "model": model,
+                "messages": prompt.messages(),
+                **({"tools": list(prompt.tools)} if prompt.tools else {}),
+                "temperature": params["temperature"],
+                "top_p": params["top_p"],
+                "stop": STOP_SEQUENCES,
+                "max_tokens": GENERATION_CAP + REASONING_CAP,
+            },
+        )
     return (
-        "https://openrouter.ai/api/v1/chat/completions",
+        wire.url,
         {
-            "Authorization": f"Bearer {os.getenv('OPENROUTER_KEY', '')}",
+            "Authorization": f"Bearer {os.getenv(wire.key_variable, '')}",
             "HTTP-Referer": os.getenv(
                 "SITE_URL", "https://github.com/transfaeries/faebot-discord"
             ),
@@ -488,17 +685,30 @@ def _parse(result: Any, model: str, elapsed: float) -> Completion:
         choice = result["choices"][0]
     except (KeyError, IndexError, TypeError):
         raise GenerationFailed(
-            f"OpenRouter returned no choices: {str(result)[:200]}",
+            f"the wire returned no choices: {str(result)[:200]}",
             elapsed,
             status=_body_error_code(result),
         ) from None
     # the chat shape answers in `message`; a text-completion answer (the
     # old wire, still what a test may hand us) in `text` beside it
     message = choice.get("message") or {}
+    if isinstance(message, dict) and message.get("reasoning_content"):
+        # one name for the thinking, so it survives into the turn's history
+        # (which keeps `reasoning`) whatever the wire called it
+        message = {**message}
+        message.setdefault("reasoning", message["reasoning_content"])
     text = str(message.get("content") or choice.get("text") or "")
     return Completion(
         text=text,
-        reasoning=str(message.get("reasoning") or choice.get("reasoning") or ""),
+        # `reasoning` is where OpenRouter puts the thinking, and NanoGPT's
+        # ":thinking" ids too (seen live); `reasoning_content` is the other
+        # name in the wild, read so a wire that uses it loses nothing.
+        reasoning=str(
+            message.get("reasoning")
+            or message.get("reasoning_content")
+            or choice.get("reasoning")
+            or ""
+        ),
         message=(
             dict(message)
             if isinstance(message, dict) and message
@@ -528,10 +738,11 @@ async def _generate_once(
     model: str,
     params: dict,
     providers: tuple[str, ...] = PROVIDERS,
+    wire: Wire = OPENROUTER,
 ) -> Completion:
     """One call on the wire. One attempt, real timeout; any failure raises
     GenerationFailed. Retry policy lives in the caller."""
-    url, headers, payload = _request(prompt, model, params, providers)
+    url, headers, payload = _request(prompt, model, params, providers, wire)
     started = time.monotonic()
     try:
         async with session.post(
@@ -542,11 +753,12 @@ async def _generate_once(
         ) as response:
             elapsed = time.monotonic() - started
             if response.status >= 400:
-                body = (await response.text())[:400]
+                body = await response.text()
                 raise GenerationFailed(
-                    f"{url} returned {response.status}: {body}",
+                    f"{url} returned {response.status}: {body[:400]}",
                     elapsed,
                     status=response.status,
+                    code=_error_code(body),
                 )
             result = await response.json()
             elapsed = time.monotonic() - started

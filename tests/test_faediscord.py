@@ -466,7 +466,7 @@ class TestFaebot:
                 "test prompt", mock_message, conversation_id
             )
         assert result is completion
-        gen.assert_awaited_once_with(faebot.session, "test prompt", "test-model")
+        gen.assert_awaited_once_with(faebot.session, "test prompt", "test-model", None)
 
     @pytest.mark.asyncio
     async def test_generate_reply_failure_is_data_not_speech(
@@ -1907,7 +1907,10 @@ class TestTheTurn:
 
         async def scripted(prompt, message, conversation_id):
             prompts.append(prompt)
-            return next(script)
+            item = next(script)
+            if isinstance(item, Exception):
+                raise item
+            return item
 
         async def mock_wait_for_timeout(coro, timeout):
             coro.close()
@@ -1944,6 +1947,77 @@ class TestTheTurn:
             errors=errors,
         )
         return prompts, rows
+
+    @pytest.mark.asyncio
+    async def test_a_spent_allowance_is_told_to_her_before_the_catch_answers(
+        self, faebot, mock_message, monkeypatch
+    ):
+        """Her room's model is on a subscription wire and the allowance runs
+        out on this very call. She is told in the moment — a labeled line
+        behind the desk — then the model that stands in is asked, and the
+        room gets its answer. The next desk says it too."""
+        import generation
+
+        monkeypatch.setattr(generation, "_spent_until", {})
+        conversation_id = self._room(faebot, mock_message)
+        setting = "nanogpt:z-ai/glm-5.3:thinking"
+        faebot.conversations[conversation_id]["model"] = setting
+        spent = generation.AllowanceSpent(
+            generation.GenerationFailed("weekly included limit exceeded", 0.2, 429),
+            generation.Route(
+                setting,
+                generation.OPENROUTER,
+                generation.CATCH_MODEL,
+                caught_from="z-ai/glm-5.3:thinking",
+            ),
+        )
+        the_router = generation.route
+        routed = []
+
+        def counting(setting):
+            routed.append(setting)
+            return the_router(setting)
+
+        monkeypatch.setattr(generation, "route", counting)
+        with patch.object(capture, "record_faebot_caught") as caught:
+            prompts, rows = await self._drive(
+                faebot,
+                mock_message,
+                conversation_id,
+                [spent, self._answer("still here 🦋")],
+            )
+        # the route was decided once for the whole turn — the desk and every
+        # call read the same one, so they can never name different models
+        assert routed == [setting]
+        monkeypatch.setattr(generation, "route", the_router)
+        # the first desk said what she was running on, and where
+        assert "- you are running on z-ai/glm-5.3:thinking (through NanoGPT)" in (
+            prompts[0].user
+        )
+        # the second call is the same desk with the machinery's line behind it
+        told = prompts[1].turns[-1]
+        assert told["role"] == "user"
+        assert told["content"] == (
+            "[the machinery] the subscription that carries z-ai/glm-5.3:thinking has "
+            "spent its allowance; until it resets, this desk runs on "
+            f"{generation.CATCH_MODEL} through OpenRouter instead."
+        )
+        mock_message.channel.send.assert_called_once_with("still here 🦋")
+        # kept in her record as what happened — a catch, not a turn that failed
+        rows["errors"].assert_not_called()
+        assert caught.call_args.kwargs["caught_by"] == generation.CATCH_MODEL
+        assert caught.call_args.kwargs["setting"] == setting
+        # and while the wire is spent, every desk laid says who is answering
+        monkeypatch.setattr(
+            generation, "_spent_until", {"nanogpt": generation.time.monotonic() + 60}
+        )
+        desk = faebot._lay_desk(mock_message, conversation_id)
+        said = getattr(desk, "user", None) or str(desk)
+        assert (
+            f"- you are running on {generation.CATCH_MODEL} (through OpenRouter)"
+            in said
+        )
+        assert "the subscription that carries z-ai/glm-5.3:thinking has spent" in said
 
     @pytest.mark.asyncio
     async def test_she_opens_a_page_then_speaks(self, faebot, mock_message):

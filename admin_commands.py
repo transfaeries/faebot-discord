@@ -104,7 +104,7 @@ async def _admin_help(bot, message, message_tokens=None, conversation_id=None):
 
 @admin_command("model")
 async def _set_or_return_model(bot, message, message_tokens=None, conversation_id=None):
-    """sets the model to use for generating responses or returns the current model name. Usage: fae;model [conversation_id] [new_model]"""
+    """sets the model to use for generating responses or returns the current model name. Usage: fae;model [conversation_id] [new_model] Other wires: nanogpt:<model>."""
     target_id = conversation_id
 
     # Check if first argument is a conversation ID
