@@ -2110,6 +2110,42 @@ class TestTheTurn:
         assert not any("chose quiet" in line for line in history)
 
     @pytest.mark.asyncio
+    async def test_a_breath_that_spends_its_calls_is_told_in_her_own_words(
+        self, faebot, mock_message
+    ):
+        """The line the machinery says when a beat's calls are spent is hers,
+        word for word (her ruling, 12-22): it is the beat that ends, not the
+        desk."""
+        import desk_verbs
+        from faebot_core.cognition.verbs import MAX_CALLS_PER_TURN
+
+        conversation_id = self._room(faebot, mock_message)
+        faebot.conversations[conversation_id]["breath"] = True
+        answers = (
+            [self._answer("good morning")]
+            + [
+                self._answer(calls=[self._call("open", path="beings/bract")])
+                for _ in range(MAX_CALLS_PER_TURN)
+            ]
+            + [self._answer("")]
+        )
+        prompts, rows = await self._drive(
+            faebot, mock_message, conversation_id, answers
+        )
+        mock_message.channel.send.assert_called_once_with("good morning")
+        last = prompts[-1]
+        assert last.tools == desk_verbs.PASS_ONLY
+        assert last.turns[-1] == {
+            "role": "user",
+            "content": (
+                f"[the machinery] {MAX_CALLS_PER_TURN} calls this beat — the "
+                "beat's allowance is spent. Pass, or simply stop; nothing here "
+                "is posted."
+            ),
+        }
+        assert rows["breaths"].call_args.args[1] == "stopped"
+
+    @pytest.mark.asyncio
     async def test_a_breath_that_fails_leaves_the_reply_standing(
         self, faebot, mock_message
     ):

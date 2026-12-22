@@ -1718,8 +1718,9 @@ class Faebot(discord.Client):
                 )
                 prompt = prompt.after(
                     user_message(
-                        f"{MACHINERY} {calls_made} calls this beat — the desk "
-                        "stops here. Pass, or simply stop; nothing here is posted."
+                        f"{MACHINERY} {calls_made} calls this beat — the beat's "
+                        "allowance is spent. Pass, or simply stop; nothing here "
+                        "is posted."
                         if breath
                         else f"{MACHINERY} {calls_made} calls this turn — the desk "
                         "stops here. Answer the room in words, or pass."
