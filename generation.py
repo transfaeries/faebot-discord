@@ -313,8 +313,8 @@ class Route:
 
 def _split(setting: str) -> tuple[Wire, str]:
     name, _, rest = setting.partition(":")
-    if rest and name in WIRES:
-        return WIRES[name], rest
+    if rest and name.lower() in WIRES:
+        return WIRES[name.lower()], rest
     return OPENROUTER, setting
 
 
@@ -353,7 +353,7 @@ def _error_code(body: str) -> str:
     if isinstance(said, dict):
         inner = said.get("error")
         for holder in (said, inner if isinstance(inner, dict) else {}):
-            if isinstance(holder.get("code"), str):
+            if isinstance(holder.get("code"), str) and holder["code"]:
                 return str(holder["code"])
     return ""
 
@@ -416,7 +416,9 @@ async def generate(
     completion = Completion(text="")
     # Once she has acted this turn, an empty answer is her ending — she
     # looked, and chose nothing — not a drop to roll again (her ruling).
-    rolls = 1 if prompt.turns else EMPTY_ROLLS
+    # (A line from the machinery behind the desk is not her acting.)
+    acted = any(turn.get("role") == "assistant" for turn in prompt.turns)
+    rolls = 1 if acted else EMPTY_ROLLS
     for roll in range(1, rolls + 1):
         completion = await _generate_with_retry(session, prompt, answering, params)
         completion = replace(
@@ -445,12 +447,22 @@ async def _generate_with_retry(
             if _allowance_is_spent(answering.wire, failure):
                 # not a failure to retry: the wire will say the same thing
                 # until it resets. Leave it be, and hand back who answers.
-                _spent_until[answering.wire.name] = time.monotonic() + SPENT_FOR
+                if SPENT_FOR > 0:
+                    _spent_until[answering.wire.name] = time.monotonic() + SPENT_FOR
                 logging.warning(
                     f"{answering.wire.said}'s allowance is spent — {answering.setting} "
                     f"is caught by {CATCH_MODEL} on OpenRouter for {SPENT_FOR:.0f}s"
                 )
-                raise AllowanceSpent(failure, route(answering.setting)) from None
+                # built here, not looked up: whatever the wait is set to, the
+                # route handed back is the catch, so a turn is caught at most
+                # once and can never be sent round to the spent wire again
+                caught = Route(
+                    answering.setting,
+                    OPENROUTER,
+                    CATCH_MODEL,
+                    caught_from=answering.model,
+                )
+                raise AllowanceSpent(failure, caught) from None
             if attempt >= ATTEMPTS:
                 raise
             re_aim = failure.is_upstream_drop or failure.is_rate_limit
@@ -670,13 +682,18 @@ def _parse(result: Any, model: str, elapsed: float) -> Completion:
         choice = result["choices"][0]
     except (KeyError, IndexError, TypeError):
         raise GenerationFailed(
-            f"OpenRouter returned no choices: {str(result)[:200]}",
+            f"the wire returned no choices: {str(result)[:200]}",
             elapsed,
             status=_body_error_code(result),
         ) from None
     # the chat shape answers in `message`; a text-completion answer (the
     # old wire, still what a test may hand us) in `text` beside it
     message = choice.get("message") or {}
+    if isinstance(message, dict) and message.get("reasoning_content"):
+        # one name for the thinking, so it survives into the turn's history
+        # (which keeps `reasoning`) whatever the wire called it
+        message = {**message}
+        message.setdefault("reasoning", message["reasoning_content"])
     text = str(message.get("content") or choice.get("text") or "")
     return Completion(
         text=text,

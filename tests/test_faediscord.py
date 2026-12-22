@@ -1971,6 +1971,14 @@ class TestTheTurn:
                 caught_from="z-ai/glm-5.3:thinking",
             ),
         )
+        the_router = generation.route
+        routed = []
+
+        def counting(setting):
+            routed.append(setting)
+            return the_router(setting)
+
+        monkeypatch.setattr(generation, "route", counting)
         with patch.object(capture, "record_faebot_caught") as caught:
             prompts, rows = await self._drive(
                 faebot,
@@ -1978,6 +1986,10 @@ class TestTheTurn:
                 conversation_id,
                 [spent, self._answer("still here 🦋")],
             )
+        # the route was decided once for the whole turn — the desk and every
+        # call read the same one, so they can never name different models
+        assert routed == [setting]
+        monkeypatch.setattr(generation, "route", the_router)
         # the first desk said what she was running on, and where
         assert "- you are running on z-ai/glm-5.3:thinking (through NanoGPT)" in (
             prompts[0].user

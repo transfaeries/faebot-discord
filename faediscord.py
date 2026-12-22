@@ -256,7 +256,9 @@ class Faebot(discord.Client):
         conversation = self.conversations[conversation_id]
         # what this room's model setting comes to right now — the model, the
         # wire it is asked for on, and whether another model is standing in
-        answering = generation.route(conversation.get("model", self.model))
+        answering = self._turn_routes.get(conversation_id) or generation.route(
+            conversation.get("model", self.model)
+        )
         stamped = Stamped(
             model=answering.said,
             lines=(answering.catch_line,) if answering.catch_line else (),
@@ -1160,6 +1162,14 @@ class Faebot(discord.Client):
         # the floor moves"); whether it retires is re-asked at cut 2.
         stamp = self._clock()
         current_time = stamp.strftime("%Y-%m-%d %H:%M:%S")
+        # What this room's model setting comes to, decided ONCE for the turn:
+        # the desk names it and every call asks there. (Decided separately,
+        # another room's call could find the wire spent between the two and
+        # this turn would be answered by the catch with a desk that never
+        # said so.)
+        self._turn_routes[conversation_id] = generation.route(
+            self.conversations[conversation_id].get("model", self.model)
+        )
         try:
             desk = self._lay_desk(message, conversation_id, now=stamp)
         except Exception as error:
@@ -1206,6 +1216,7 @@ class Faebot(discord.Client):
             if typing_task:
                 typing_task.cancel()
             self.pending_responses.pop(conversation_id, None)
+            self._turn_routes.pop(conversation_id, None)
 
         if turn is None:
             return None  # failed; already logged and captured, nothing spoken
@@ -1412,10 +1423,11 @@ class Faebot(discord.Client):
             "write": write_page,
             "pass": pass_,
         }
-        # The route this turn's desk named. Held for the whole turn, so every
-        # call asks where the desk said — unless the wire is found spent, when
-        # she is told and the route becomes the catch.
-        answering = generation.route(
+        # The route this turn's desk named (set where the desk was laid).
+        # Held for the whole turn, so every call asks where the desk said —
+        # unless the wire is found spent, when she is told and the route
+        # becomes the catch.
+        answering = self._turn_routes.get(conversation_id) or generation.route(
             self.conversations[conversation_id].get("model", self.model)
         )
         while True:
@@ -1893,21 +1905,20 @@ class Faebot(discord.Client):
         (after generation.py's own retry) — a failure of the machinery is
         logged and captured, never spoken in faebot's voice."""
         model = self.conversations[conversation_id]["model"]
+        held = self._turn_routes.get(conversation_id)
+        # what was actually asked, for the log and the record: the catch
+        # model when the turn is caught, never the setting it stands in for
+        asked = held.said if held else model
         if not self.session:
             self.session = aiohttp.ClientSession()
         if self.debug_prompts:
-            logging.info(f"generating reply with model: {model}")
+            logging.info(f"generating reply with model: {asked}")
             logging.info(
                 "\n=== PROMPT START ===\n"
                 f"{getattr(prompt, 'text', prompt)}\n=== PROMPT END ===\n"
             )
         try:
-            return await generation.generate(
-                self.session,
-                prompt,
-                model,
-                self._turn_routes.get(conversation_id),
-            )
+            return await generation.generate(self.session, prompt, model, held)
         except generation.AllowanceSpent:
             raise  # not a failure of the call: the turn tells her and goes on
         except generation.GenerationFailed as failure:
@@ -1919,7 +1930,7 @@ class Faebot(discord.Client):
                 failure.reason,
                 conversation_id=conversation_id,
                 prompt=getattr(prompt, "text", prompt),
-                model=model,
+                model=asked,
                 elapsed=failure.elapsed,
             )
             return None

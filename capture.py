@@ -512,10 +512,12 @@ def record_faebot_mutter(channel: Any, text: str, **meta: Any) -> None:
 
 def record_faebot_caught(channel: Any, told: str, **meta: Any) -> None:
     """The model a room is set to could not answer because its wire's
-    allowance was spent, and another model answered in its place. Not a
-    failure — the room got its answer — and not faebot's act: a change of
-    what she was running on, made for her and told to her (`told` is the
-    line she was given). `setting`, `caught_by` and `elapsed` ride in `meta`."""
+    allowance was spent, and the turn was handed to another model. Not a
+    failure of the room's own model to speak, and not faebot's act: a change
+    of what she was running on, made for her and told to her (`told` is the
+    line she was given). Recorded when the turn is handed over; if the model
+    that stands in then fails too, a `faebot_error` naming IT follows.
+    `setting`, `caught_by` and `elapsed` ride in `meta`."""
     if not is_enabled():
         return
     try:
