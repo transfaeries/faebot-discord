@@ -453,7 +453,8 @@ async def _generate_with_retry(
                     _spent_until[answering.wire.name] = time.monotonic() + SPENT_FOR
                 logging.warning(
                     f"{answering.wire.said}'s allowance is spent — {answering.setting} "
-                    f"is caught by {CATCH_MODEL} on OpenRouter for {SPENT_FOR:.0f}s"
+                    f"is caught by {CATCH_MODEL} on OpenRouter"
+                    + (f"; asked again in {SPENT_FOR:.0f}s" if SPENT_FOR > 0 else "")
                 )
                 # built here, not looked up: whatever the wait is set to, the
                 # route handed back is the catch, so a turn is caught at most

@@ -1188,6 +1188,7 @@ class Faebot(discord.Client):
                 f"the desk would not lay: {type(error).__name__}: {error}",
                 conversation_id=conversation_id,
             )
+            self._turn_routes.pop(conversation_id, None)  # the turn is over
             return None
         prompt = generation.Prompt(
             system=desk.frame,
@@ -1908,7 +1909,13 @@ class Faebot(discord.Client):
         held = self._turn_routes.get(conversation_id)
         # what was actually asked, for the log and the record: the catch
         # model when the turn is caught, never the setting it stands in for
-        asked = held.said if held else model
+        asked = model
+        if held:
+            asked = (
+                held.model
+                if held.wire is generation.OPENROUTER
+                else f"{held.wire.name}:{held.model}"
+            )
         if not self.session:
             self.session = aiohttp.ClientSession()
         if self.debug_prompts:
