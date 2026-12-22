@@ -510,6 +510,23 @@ def record_faebot_mutter(channel: Any, text: str, **meta: Any) -> None:
         )
 
 
+def record_faebot_caught(channel: Any, told: str, **meta: Any) -> None:
+    """The model a room is set to could not answer because its wire's
+    allowance was spent, and another model answered in its place. Not a
+    failure — the room got its answer — and not faebot's act: a change of
+    what she was running on, made for her and told to her (`told` is the
+    line she was given). `setting`, `caught_by` and `elapsed` ride in `meta`."""
+    if not is_enabled():
+        return
+    try:
+        record(
+            "faebot_caught",
+            {"channel": serialize_channel(channel), "told": told, **meta},
+        )
+    except Exception as err:
+        logging.debug("capture faebot_caught failed: %s: %s", type(err).__name__, err)
+
+
 def record_faebot_error(channel: Any, error: str, **meta: Any) -> None:
     """A generation that FAILED after faebot was asked — the service timed
     out, refused, or was unreachable — and nothing was posted. Not faebot's

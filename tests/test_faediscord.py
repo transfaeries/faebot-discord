@@ -466,7 +466,7 @@ class TestFaebot:
                 "test prompt", mock_message, conversation_id
             )
         assert result is completion
-        gen.assert_awaited_once_with(faebot.session, "test prompt", "test-model")
+        gen.assert_awaited_once_with(faebot.session, "test prompt", "test-model", None)
 
     @pytest.mark.asyncio
     async def test_generate_reply_failure_is_data_not_speech(
@@ -1971,9 +1971,13 @@ class TestTheTurn:
                 caught_from="z-ai/glm-5.3:thinking",
             ),
         )
-        prompts, rows = await self._drive(
-            faebot, mock_message, conversation_id, [spent, self._answer("still here 🦋")]
-        )
+        with patch.object(capture, "record_faebot_caught") as caught:
+            prompts, rows = await self._drive(
+                faebot,
+                mock_message,
+                conversation_id,
+                [spent, self._answer("still here 🦋")],
+            )
         # the first desk said what she was running on, and where
         assert "- you are running on z-ai/glm-5.3:thinking (through NanoGPT)" in (
             prompts[0].user
@@ -1982,13 +1986,15 @@ class TestTheTurn:
         told = prompts[1].turns[-1]
         assert told["role"] == "user"
         assert told["content"] == (
-            "[the machinery] the subscription's allowance for z-ai/glm-5.3:thinking "
-            f"is spent; until it resets you are being answered by "
+            "[the machinery] the subscription that carries z-ai/glm-5.3:thinking has "
+            "spent its allowance; until it resets you are being answered by "
             f"{generation.CATCH_MODEL} on OpenRouter instead."
         )
         mock_message.channel.send.assert_called_once_with("still here 🦋")
-        # kept in her record as what happened, not as a turn that failed
-        assert rows["errors"].call_args.kwargs["caught_by"] == generation.CATCH_MODEL
+        # kept in her record as what happened — a catch, not a turn that failed
+        rows["errors"].assert_not_called()
+        assert caught.call_args.kwargs["caught_by"] == generation.CATCH_MODEL
+        assert caught.call_args.kwargs["setting"] == setting
         # and while the wire is spent, every desk laid says who is answering
         monkeypatch.setattr(
             generation, "_spent_until", {"nanogpt": generation.time.monotonic() + 60}
@@ -1999,7 +2005,7 @@ class TestTheTurn:
             f"- you are running on {generation.CATCH_MODEL} (through OpenRouter)"
             in said
         )
-        assert "the subscription's allowance for z-ai/glm-5.3:thinking is spent" in said
+        assert "the subscription that carries z-ai/glm-5.3:thinking has spent" in said
 
     @pytest.mark.asyncio
     async def test_she_opens_a_page_then_speaks(self, faebot, mock_message):

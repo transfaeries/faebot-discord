@@ -578,9 +578,9 @@ class TestTheWires:
         assert caught.wire is generation.OPENROUTER
         assert caught.model == generation.CATCH_MODEL
         assert caught.catch_line == (
-            "the subscription's allowance for z-ai/glm-5.3:thinking is spent; until "
-            f"it resets you are being answered by {generation.CATCH_MODEL} on "
-            "OpenRouter instead"
+            "the subscription that carries z-ai/glm-5.3:thinking has spent its "
+            f"allowance; until it resets you are being answered by "
+            f"{generation.CATCH_MODEL} on OpenRouter instead"
         )
         assert caught.said == f"{generation.CATCH_MODEL} (through OpenRouter)"
 
@@ -614,3 +614,45 @@ class TestTheWires:
         completion = await generation.generate(session, "p", "nanogpt:z-ai/glm-5.3")
         assert completion.text == "ok" and len(session.calls) == 2
         assert generation.route("nanogpt:z-ai/glm-5.3").catch_line == ""
+
+    @pytest.mark.asyncio
+    async def test_a_rate_limit_worded_like_an_allowance_is_still_only_a_rate_limit(
+        self, no_wire_spent
+    ):
+        """The catch reads the wire's own code, never its prose: "weekly" and
+        "limit" in a sentence are not a spent subscription."""
+        worded = '{"message":"You hit your weekly request limit, slow down","code":"rate_limited"}'
+        session = FakeSession([FakeResponse(status=429, text=worded), openrouter("ok")])
+        completion = await generation.generate(session, "p", "nanogpt:z-ai/glm-5.3")
+        assert completion.text == "ok" and completion.wire == "nanogpt"
+        assert generation.route("nanogpt:z-ai/glm-5.3").catch_line == ""
+
+    @pytest.mark.asyncio
+    async def test_a_model_the_subscription_does_not_include_is_a_failure_not_a_catch(
+        self, no_wire_spent
+    ):
+        """A 402 — the model is not on the subscription — is a setting to fix.
+        Catching it would hide the mistake and bill another wire every turn."""
+        refused = '{"error":{"message":"Insufficient balance: not included in your subscription","code":"insufficient_balance"}}'
+        session = FakeSession([FakeResponse(status=402, text=refused)] * 2)
+        with pytest.raises(GenerationFailed) as failure:
+            await generation.generate(session, "p", "nanogpt:moonshotai/kimi-k3")
+        assert not isinstance(failure.value, generation.AllowanceSpent)
+        assert failure.value.code == "insufficient_balance"
+        assert generation.route("nanogpt:moonshotai/kimi-k3").catch_line == ""
+
+    @pytest.mark.asyncio
+    async def test_a_turn_keeps_the_route_its_desk_named(
+        self, no_wire_spent, monkeypatch
+    ):
+        """Mid-turn, a spent wire's wait may run out. The turn still asks
+        where its desk said: the route it holds, not a fresh look."""
+        setting = "nanogpt:z-ai/glm-5.3:thinking"
+        held = generation.Route(
+            setting, generation.OPENROUTER, generation.CATCH_MODEL, caught_from="x"
+        )
+        session = FakeSession([openrouter("ok")])
+        completion = await generation.generate(session, "p", setting, held)
+        assert session.sent[0][0] == generation.OPENROUTER.url
+        assert session.calls[0]["model"] == generation.CATCH_MODEL
+        assert completion.wire == "openrouter"

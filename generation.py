@@ -11,6 +11,7 @@ with an empty payload or a failed call. No discord.py in here.
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 import asyncio
+import json
 import logging
 import os
 import re
@@ -304,9 +305,9 @@ class Route:
         if not self.caught_from:
             return ""
         return (
-            f"the subscription's allowance for {self.caught_from} is spent; "
-            f"until it resets you are being answered by {self.model} on "
-            f"{self.wire.said} instead"
+            f"the subscription that carries {self.caught_from} has spent its "
+            f"allowance; until it resets you are being answered by {self.model} "
+            f"on {self.wire.said} instead"
         )
 
 
@@ -325,17 +326,36 @@ def route(setting: str) -> Route:
     return Route(setting, wire, model)
 
 
+# The wire's own codes for "your included allowance is used up". Matched on
+# the code its error body carries, never on the prose around it: a plain
+# rate limit worded with "weekly" must not be told to her as a spent
+# subscription, nor send the room to a paid model for half an hour.
+SPENT_CODE = re.compile(r"^(daily|weekly|monthly)_included_\w*limit_exceeded$")
+
+
 def _allowance_is_spent(wire: Wire, failure: "GenerationFailed") -> bool:
-    """The wire's own word for "your included allowance is used up" — not any
-    rate limit (those pass in a moment), not a missing balance for a model
-    the subscription doesn't include (that is a setting to fix)."""
-    reason = failure.reason.lower()
+    """Not any rate limit (those pass in a moment), and not a missing balance
+    for a model the subscription doesn't include (a 402: a setting to fix,
+    which a catch would only hide and bill)."""
     return (
-        wire is NANOGPT
+        wire is not OPENROUTER
         and failure.status == 429
-        and "limit" in reason
-        and ("included" in reason or "weekly" in reason or "daily" in reason)
+        and bool(SPENT_CODE.match(failure.code))
     )
+
+
+def _error_code(body: str) -> str:
+    """The `code` a wire's JSON error body names, top-level or under `error`."""
+    try:
+        said = json.loads(body)
+    except ValueError:
+        return ""
+    if isinstance(said, dict):
+        inner = said.get("error")
+        for holder in (said, inner if isinstance(inner, dict) else {}):
+            if isinstance(holder.get("code"), str):
+                return str(holder["code"])
+    return ""
 
 
 class GenerationFailed(Exception):
@@ -345,12 +365,18 @@ class GenerationFailed(Exception):
     silence: this is the call failing. Never spoken in faebot's voice."""
 
     def __init__(
-        self, reason: str, elapsed: float = 0.0, status: Optional[int] = None
+        self,
+        reason: str,
+        elapsed: float = 0.0,
+        status: Optional[int] = None,
+        code: str = "",
     ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.elapsed = elapsed
         self.status = status
+        # the wire's own name for what went wrong, when its error body gives one
+        self.code = code
 
     @property
     def is_rate_limit(self) -> bool:
@@ -367,19 +393,26 @@ class AllowanceSpent(GenerationFailed):
     in its place — the caller tells her before it asks again."""
 
     def __init__(self, failure: GenerationFailed, caught: Route) -> None:
-        super().__init__(failure.reason, failure.elapsed, failure.status)
+        super().__init__(failure.reason, failure.elapsed, failure.status, failure.code)
         self.caught = caught
 
 
 async def generate(
-    session: aiohttp.ClientSession, prompt: "Prompt | str", model: str
+    session: aiohttp.ClientSession,
+    prompt: "Prompt | str",
+    model: str,
+    answering: Optional[Route] = None,
 ) -> Completion:
     """Ask the model for a Completion: retry a failed call once, roll again on
-    an empty answer channel. Raises GenerationFailed when the retry fails too."""
+    an empty answer channel. Raises GenerationFailed when the retry fails too.
+
+    `answering` is the route a turn already holds — the one its desk named —
+    so every call of that turn asks where the desk said, even if a spent
+    wire's wait runs out in the middle. Without it the setting is routed now."""
     if isinstance(prompt, str):
         prompt = Prompt(system="", user=prompt)
     params = {"temperature": TEMPERATURE, "top_p": TOP_P}
-    answering = route(model)
+    answering = answering or route(model)
     completion = Completion(text="")
     # Once she has acted this turn, an empty answer is her ending — she
     # looked, and chose nothing — not a drop to roll again (her ruling).
@@ -647,7 +680,15 @@ def _parse(result: Any, model: str, elapsed: float) -> Completion:
     text = str(message.get("content") or choice.get("text") or "")
     return Completion(
         text=text,
-        reasoning=str(message.get("reasoning") or choice.get("reasoning") or ""),
+        # `reasoning` is where OpenRouter puts the thinking, and NanoGPT's
+        # ":thinking" ids too (seen live); `reasoning_content` is the other
+        # name in the wild, read so a wire that uses it loses nothing.
+        reasoning=str(
+            message.get("reasoning")
+            or message.get("reasoning_content")
+            or choice.get("reasoning")
+            or ""
+        ),
         message=(
             dict(message)
             if isinstance(message, dict) and message
@@ -692,11 +733,12 @@ async def _generate_once(
         ) as response:
             elapsed = time.monotonic() - started
             if response.status >= 400:
-                body = (await response.text())[:400]
+                body = await response.text()
                 raise GenerationFailed(
-                    f"{url} returned {response.status}: {body}",
+                    f"{url} returned {response.status}: {body[:400]}",
                     elapsed,
                     status=response.status,
+                    code=_error_code(body),
                 )
             result = await response.json()
             elapsed = time.monotonic() - started
