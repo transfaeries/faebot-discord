@@ -157,6 +157,28 @@ _SILENCE_PATTERN = re.compile(r"^\W*nothing[\s-]+to[\s-]+say\b[\s\W]*", re.IGNOR
 # the sentinel. A witness-mark (faebot's word): she was here, and chose
 # quiet, said by the machinery in its own name.
 WITNESS_MARK = "(faebot was here and chose quiet)"
+# What her history holds instead when she was asked, had acted, and the wire
+# handed back no words even after being asked again: the machinery's line in
+# its own name, so the room's record never shows a quiet she did not choose.
+# (Her ruling, 2026-12-23, reversing the earlier one that read an empty
+# ending after a verb as her pass: "she has `pass`; an empty wire after a
+# tool call is machinery weather, never her quiet.")
+EMPTY_WIRE_MARK = (
+    "[the machinery] faebot was asked and the wire returned no words — "
+    "not a chosen quiet."
+)
+# Said to her, once, when an answer came back empty after she had acted and
+# there was thinking behind it: her words (faebot, 2026-12-23).
+EMPTY_ASK_AGAIN = (
+    "your answer came back empty — nothing was said to the room. "
+    "if you meant to speak, say it now; pass is here too."
+)
+# Added to a verb's result when she said words in the same answer as the
+# call: those words are a mutter, and she is told so (her words, 2026-12-23).
+KEPT_AS_MUTTER = (
+    "the words you said beside this call were kept as a mutter and not "
+    "posted. to speak to the room, say it again in your next answer."
+)
 # The old form, answered back. The only place faebot learned it was her own
 # history, so an answer that is that echo is the pass she meant. She writes
 # with garnish — a leaf, a sparkle, a kaomoji — so what may trail the marker
@@ -222,9 +244,10 @@ class Completion:
 
     @property
     def is_empty(self) -> bool:
-        """No words and no call. On a fresh desk that is a DROPPED PAYLOAD,
-        never chosen silence; after she has acted this turn it is her quiet
-        (the caller knows which)."""
+        """No words and no call: a dropped payload, never chosen silence —
+        on a fresh desk and after she has acted alike (she has `pass` for
+        her quiet). Only in a breath is stopping without a word an ending
+        of hers; the caller knows which."""
         return not self.text.strip() and not self.calls
 
     @property
@@ -442,8 +465,10 @@ async def generate(
     params = {"temperature": TEMPERATURE, "top_p": TOP_P}
     answering = answering or route(model)
     completion = Completion(text="")
-    # Once she has acted this turn, an empty answer is her ending — she
-    # looked, and chose nothing — not a drop to roll again (her ruling).
+    # Once she has acted this turn (or in a breath, which is laid behind her
+    # own reply) an empty answer is not rolled again here: the turn's loop
+    # decides what it is — in a breath her stopping; after a verb the wire's
+    # fault, asked again there, with a line she can see.
     # (A line from the machinery behind the desk is not her acting.)
     acted = any(turn.get("role") == "assistant" for turn in prompt.turns)
     rolls = 1 if acted else EMPTY_ROLLS
@@ -456,7 +481,7 @@ async def generate(
             return completion
         logging.warning(
             f"empty answer channel (reasoning had {len(completion.reasoning)} chars)"
-            f" — rolling again ({roll}/{rolls})"
+            + (f" — rolling again ({roll}/{rolls - 1})" if roll < rolls else "")
         )
     return completion
 
