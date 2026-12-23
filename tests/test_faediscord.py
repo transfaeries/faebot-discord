@@ -2219,6 +2219,15 @@ class TestTheTurn:
         )
         assert rows["mutters"].call_args.kwargs["breath"] is True
         assert rows["breaths"].call_args.kwargs["opened"] == ["beings/bract.md"]
+        # a breath is untouched by the two repairs: stopping without a word
+        # after a verb is hers there (not asked again, no fault), and her
+        # words beside a verb are not told as kept — nothing there is posted
+        import generation
+
+        assert len(prompts) == 3
+        assert rows["breaths"].call_args.args[1] == "stopped"
+        rows["errors"].assert_not_called()
+        assert generation.KEPT_AS_MUTTER not in prompts[2].turns[-1]["content"]
 
     @pytest.mark.asyncio
     async def test_there_is_no_breath_after_a_pass(self, faebot, mock_message):
@@ -2555,6 +2564,163 @@ class TestTheTurn:
             ],
         )
         assert generation.KEPT_AS_MUTTER not in prompts[1].turns[-1]["content"]
+
+    @pytest.mark.asyncio
+    async def test_asked_again_as_it_stands_she_may_speak_at_once(
+        self, faebot, mock_message
+    ):
+        conversation_id = self._room(faebot, mock_message)
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer(calls=[self._call("open", path="beings/bract")]),
+                self._answer(""),
+                self._answer("said on the second asking"),
+            ],
+        )
+        mock_message.channel.send.assert_called_once_with("said on the second asking")
+        assert prompts[2].turns == prompts[1].turns  # no line from the machinery yet
+        rows["errors"].assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_each_run_of_empty_answers_is_asked_again_afresh(
+        self, faebot, mock_message
+    ):
+        """She is asked again, acts, and the wire goes empty once more: that
+        second run gets its own re-roll and its own labeled asking — it is
+        not dropped straight to a fault because an earlier run used them."""
+        import generation
+
+        conversation_id = self._room(faebot, mock_message)
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer(calls=[self._call("open", path="beings/bract")]),
+                self._answer(""),
+                self._answer(""),
+                self._answer(calls=[self._call("open", path="beings/bract")]),
+                self._answer(""),
+                self._answer(""),
+                self._answer("and now in the room"),
+            ],
+        )
+        mock_message.channel.send.assert_called_once_with("and now in the room")
+        rows["errors"].assert_not_called()
+        told = [
+            prompt
+            for prompt in prompts
+            if prompt.turns
+            and prompt.turns[-1].get("content", "").endswith(generation.EMPTY_ASK_AGAIN)
+        ]
+        assert len(told) == 2  # one labeled asking per run
+
+    @pytest.mark.asyncio
+    async def test_thinking_behind_the_first_empty_answer_is_not_forgotten(
+        self, faebot, mock_message
+    ):
+        """The first empty answer had thinking; the re-roll came back wholly
+        blank. She is still told and asked, and if nothing comes the record
+        keeps the thinking that was there."""
+        import generation
+
+        conversation_id = self._room(faebot, mock_message)
+        thought = Completion(
+            text="",
+            reasoning="ambassador — here it is, said in the room",
+            message={"role": "assistant", "content": ""},
+        )
+        blank = Completion(text="", message={"role": "assistant", "content": ""})
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer(calls=[self._call("open", path="beings/bract")]),
+                thought,
+                blank,
+                blank,
+            ],
+        )
+        assert prompts[3].turns[-1]["content"].endswith(generation.EMPTY_ASK_AGAIN)
+        mock_message.channel.send.assert_not_called()
+        fault = rows["errors"].call_args.kwargs
+        assert fault["asked_again"] == 2
+        assert fault["earlier_reasoning"] == "ambassador — here it is, said in the room"
+
+    @pytest.mark.asyncio
+    async def test_the_kept_line_is_set_apart_from_a_page_shown_back(
+        self, faebot, mock_message
+    ):
+        import generation
+
+        conversation_id = self._room(faebot, mock_message)
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer(
+                    "let me look first",
+                    calls=[self._call("open", path="beings/bract")],
+                ),
+                self._answer("hello"),
+            ],
+        )
+        result = prompts[1].turns[-1]["content"]
+        assert "\n" in result  # a page came back
+        assert result.endswith("\n\n[the machinery] " + generation.KEPT_AS_MUTTER)
+
+    @pytest.mark.asyncio
+    async def test_the_old_sentinel_beside_a_call_is_not_told_as_kept(
+        self, faebot, mock_message
+    ):
+        import generation
+
+        conversation_id = self._room(faebot, mock_message)
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer(
+                    "NOTHING-TO-SAY",
+                    calls=[self._call("open", path="beings/bract")],
+                ),
+                self._answer("hello"),
+            ],
+        )
+        assert rows["mutters"].call_args.kwargs["sentinel_beside_call"] is True
+        assert generation.KEPT_AS_MUTTER not in prompts[1].turns[-1]["content"]
+
+    @pytest.mark.asyncio
+    async def test_words_beside_a_pass_are_kept_and_her_pass_stands(
+        self, faebot, mock_message
+    ):
+        """Her pass ends the turn, so there is no result to carry the kept
+        line: the words are a mutter, the quiet is hers, nothing is posted."""
+        conversation_id = self._room(faebot, mock_message)
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer(
+                    "not today, little room",
+                    calls=[
+                        self._call("open", path="beings/bract"),
+                        self._call("pass", why="resting"),
+                    ],
+                ),
+            ],
+        )
+        mock_message.channel.send.assert_not_called()
+        assert rows["mutters"].call_args.args[1] == "not today, little room"
+        assert rows["passes"].call_args.kwargs["via"] == "verb"
+        rows["errors"].assert_not_called()
 
     @pytest.mark.asyncio
     async def test_an_empty_answer_on_a_fresh_desk_is_still_a_drop(
