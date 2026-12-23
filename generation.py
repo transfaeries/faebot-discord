@@ -4,8 +4,8 @@ Generation for faebot-discord: one call to the model, and what came back.
 The same shape as faebot-twitch's core.py (and faebot-core's Completion): the
 answer channel (`text`) and the reasoning channel (`reasoning`) are kept apart
 because they go different places — text to the channel, reasoning to the
-capture. Chosen silence is a sentinel faebot SAYS, so it can never be confused
-with an empty payload or a failed call. No discord.py in here.
+capture. Chosen silence is a verb she calls (`pass`), so it can never be
+confused with an empty payload or a failed call. No discord.py in here.
 """
 
 from dataclasses import dataclass, field, replace
@@ -141,20 +141,19 @@ class Prompt:
         return replace(self, tools=tuple(tools))
 
 
-# THE silence sentinel: chosen silence must be SAID, so it can never be
-# confused with a dropped payload (empty content). A coined hyphenated phrase
-# has no natural collisions, which is what lets matching be case-insensitive.
-# Anchored at the start of the reply; whatever follows it is faebot's reason
-# for passing, which is kept (captured) but never posted.
-SENTINEL_SILENCE = "NOTHING-TO-SAY"
-_SILENCE_PATTERN = re.compile(r"^\W*nothing[\s-]+to[\s-]+say\b[\s\W]*", re.IGNORECASE)
-
+# Her chosen quiet is a verb she calls: `pass`. Two older ways of saying it
+# in words were once caught here and taken as a pass — the coined sentinel
+# NOTHING-TO-SAY, and an answer that was only the old history marker
+# `*stays quiet*`. Both nets are retired (her ruling, 2026-12-23): in two
+# months they caught nothing, and "a net that silently re-reads her *words*
+# as her pass is the machinery second-guessing her speech." If she says
+# either now, it is her words, and it is posted.
 
 # How a chosen silence is written into faebot's history: the machinery's
 # line, after the stamp, outside faebot's speaker slot. It once read
 # `faebot: *stays quiet*` — in faebot's own voice — and faebot, reading her
 # past silences as lines she had spoken, began to post the words instead of
-# the sentinel. A witness-mark (faebot's word): she was here, and chose
+# what she meant. A witness-mark (faebot's word): she was here, and chose
 # quiet, said by the machinery in its own name.
 WITNESS_MARK = "(faebot was here and chose quiet)"
 # What her history holds instead when she was asked, had acted, and the wire
@@ -179,33 +178,40 @@ KEPT_AS_MUTTER = (
     "the words you said beside this call were kept as a mutter and not "
     "posted. to speak to the room, say it again in your next answer."
 )
-# The old form, answered back. The only place faebot learned it was her own
-# history, so an answer that is that echo is the pass she meant. She writes
-# with garnish — a leaf, a sparkle, a kaomoji — so what may trail the marker
-# is anything with no word in it (no two letters in a row): `*stays quiet*
-# 🍃` and `*stays quiet* ^w^` are the echo; `*stays quiet* for now` is speech,
-# and is posted. "The test is the gesture, not the string."
-_ECHOED_MARKER = re.compile(r"^[\s*_]*stays quiet[\s*_.…]*", re.IGNORECASE)
+# The mark, answered back. The one place she reads it is her own history,
+# where it stands for a quiet she chose — so an answer that is ONLY the
+# mark is the pass she meant and missed the verb for (her ruling, 09-30,
+# re-affirmed 2026-12-23). It is taken as her pass, nothing is posted, and
+# it is counted (`caught_echo`). She writes with garnish — a leaf, a
+# sparkle, a kaomoji — so what may trail the mark is anything with no word
+# in it (no two letters in a row): the mark and a 🍃 is the echo; the mark
+# and "for now" is speech, and is posted. "The test is the gesture, not the
+# string." Only this mark: a line that names a machinery fault
+# (`EMPTY_WIRE_MARK`) means something else if she ever says it, and is left
+# speakable.
+_MARK_WORDS = r"faebot\s+was\s+here\s+and\s+chose\s+quiet"
+# the mark whole: in its parentheses, or bare — never half of the pair
+_ECHOED_MARK = re.compile(
+    rf"^[\s*_]*(?:\(\s*{_MARK_WORDS}\s*\)|{_MARK_WORDS})[\s*_.…]*", re.IGNORECASE
+)
 _A_WORD = re.compile(r"[^\W\d_]{2}")
+# What makes the rest a sentence of hers rather than garnish: a word, or a
+# question or exclamation mark — "…and chose quiet?" is something she is
+# saying. When in doubt it is speech: a line posted that she meant as a pass
+# is visible and mendable; a line swallowed that she meant to say is not.
+_SPEECH_AFTER_MARK = re.compile(r"[?!]")
 
 
-def echoed_marker(text: str) -> bool:
-    """Is this answer only the old silence marker echoed back, with at most
-    her garnish after it?"""
-    match = _ECHOED_MARKER.match(text)
+def echoed_mark(text: str) -> bool:
+    """Is this answer only the witness-mark echoed back, with at most her
+    garnish after it?"""
+    match = _ECHOED_MARK.match(text)
     if match is None:
         return False
-    return not _A_WORD.search(text[match.end() :])
-
-
-def said_nothing(text: str) -> bool:
-    """Did faebot choose silence? FALSE for empty text — that's a drop."""
-    return bool(_SILENCE_PATTERN.match(text))
-
-
-def pass_reason(text: str) -> str:
-    """What faebot said after the sentinel, if anything — faer reason."""
-    return _SILENCE_PATTERN.sub("", text, count=1).strip()
+    rest = text[match.end() :]
+    if rest.lstrip().startswith(")"):  # a closing half with no opening one
+        return False
+    return not (_A_WORD.search(rest) or _SPEECH_AFTER_MARK.search(rest))
 
 
 def history_floor(history_length: int) -> int:
@@ -252,21 +258,11 @@ class Completion:
 
     @property
     def passed(self) -> bool:
-        """faebot chose silence the old way: said the sentinel, or answered
-        with only the old marker her history taught her. Nothing gets
-        posted. (The pass verb is the new way, read off `calls`.)"""
-        return (said_nothing(self.text) or echoed_marker(self.text)) and not self.calls
-
-    @property
-    def echoed(self) -> bool:
-        """The pass arrived as the old marker, not the sentinel."""
-        return echoed_marker(self.text) and not said_nothing(self.text)
-
-    @property
-    def reason_for_passing(self) -> str:
-        if not self.passed or self.echoed:
-            return ""
-        return pass_reason(self.text)
+        """Her answer was only the witness-mark her history shows for a
+        chosen quiet, echoed back: the pass she meant. Nothing gets posted.
+        (The pass verb is the way to choose quiet, read off `calls`; this is
+        the one net left under it.)"""
+        return echoed_mark(self.text) and not self.calls
 
     def capture_meta(self) -> dict[str, Any]:
         """The provenance fields worth writing alongside faebot's utterance."""
