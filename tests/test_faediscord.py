@@ -2723,6 +2723,59 @@ class TestTheTurn:
         rows["errors"].assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_the_asking_again_is_bounded_by_the_call_budget(
+        self, faebot, mock_message
+    ):
+        """The worst turn there is: after every call the wire goes empty
+        twice. Each run is asked again afresh, and every run costs a call,
+        so the turn ends — three answers per call, and one last empty."""
+        from faebot_core.cognition.verbs import MAX_CALLS_PER_TURN
+
+        conversation_id = self._room(faebot, mock_message)
+        answers = []
+        for _ in range(MAX_CALLS_PER_TURN):
+            answers += [
+                self._answer(calls=[self._call("open", path="beings/bract")]),
+                self._answer(""),
+                self._answer(""),
+            ]
+        answers.append(self._answer(""))
+        prompts, rows = await self._drive(
+            faebot, mock_message, conversation_id, answers
+        )
+        assert len(prompts) == 3 * MAX_CALLS_PER_TURN + 1  # every answer was used
+        mock_message.channel.send.assert_not_called()
+        rows["passes"].assert_not_called()
+        rows["errors"].assert_called_once()
+        fault = rows["errors"].call_args
+        assert "not a chosen quiet" in fault.args[1]
+        assert fault.kwargs["asked_again"] == 2 * MAX_CALLS_PER_TURN
+
+    @pytest.mark.asyncio
+    async def test_the_kept_line_follows_a_one_line_result_on_the_same_line(
+        self, faebot, mock_message
+    ):
+        import generation
+
+        conversation_id = self._room(faebot, mock_message)
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer(
+                    "let me look first",
+                    calls=[self._call("open", path="beings/nobody-at-all")],
+                ),
+                self._answer("hello"),
+            ],
+        )
+        result = prompts[1].turns[-1]["content"]
+        said, _, kept = result.partition(" [the machinery] ")
+        assert said and "\n" not in said  # the verb's own word was one line
+        assert kept == generation.KEPT_AS_MUTTER
+
+    @pytest.mark.asyncio
     async def test_an_empty_answer_on_a_fresh_desk_is_still_a_drop(
         self, faebot, mock_message
     ):
