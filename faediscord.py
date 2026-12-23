@@ -1261,35 +1261,28 @@ class Faebot(discord.Client):
             meta["written"] = [page for page, _ in turn.written]
             meta["turn_elapsed"] = round(turn.elapsed, 1)
 
-        # Her quiet, two ways, one mark. The pass verb (her ruling: a why
-        # she may give, never owes) and the old sentinel said as words, still
-        # caught (a near-miss, counted, never posted). The history records
+        # Her quiet, one way and one net under it, one mark. The pass verb
+        # (her ruling: a why she may give, never owes); and an answer that is
+        # only the witness-mark echoed back, taken as the pass she meant and
+        # counted (her ruling). The history records
         # only the fact, as the machinery's witness-mark, outside her speaker
         # slot — so she remembers having chosen quiet without a line in her
         # own voice to copy. An empty answer is never one of these: she has
         # `pass`, and a wire that hands back nothing is the machinery's
         # weather (her ruling, 2026-12-23 — below).
         if turn.passed or completion.passed:
-            via = "verb" if turn.passed else "sentinel"
-            reason = turn.why if turn.passed else completion.reason_for_passing
+            via = "verb" if turn.passed else "echo"
+            reason = turn.why if turn.passed else ""
             logging.info(
                 f"faebot passed in {turn.elapsed:.1f}s"
                 f" — {reason or '(no reason given)'}"
-                + (
-                    " (the old marker, echoed — taken as the pass)"
-                    if completion.echoed
-                    else (
-                        " (the sentinel said as words — taken as the pass)"
-                        if via == "sentinel"
-                        else ""
-                    )
-                )
+                + (" (the mark, echoed — taken as the pass)" if via == "echo" else "")
             )
             conversation["conversation"].append(
                 f"[{current_time}] {generation.WITNESS_MARK}"
             )
             pass_meta = dict(meta, via=via)
-            if completion.echoed:
+            if via == "echo":
                 pass_meta["caught_echo"] = True
             capture.record_faebot_pass(message.channel, reason, **pass_meta)
             await self._save_conversation(conversation_id)
@@ -1715,21 +1708,19 @@ class Faebot(discord.Client):
             told_kept = False
             if mutter:
                 mutters.append(mutter)
-                # the old sentinel said beside a call is a mutter by her ruling
-                # (words beside a call are never speech) — and a near-miss of
-                # the old way of passing, counted like the other near-misses
-                old_way = generation.said_nothing(mutter) or generation.echoed_marker(
-                    mutter
-                )
+                # the mark echoed beside a call is a mutter like any words
+                # there (words beside a call are never speech) — and a
+                # near-miss of passing, counted
+                mark_echoed = generation.echoed_mark(mutter)
                 logging.info(
                     f"faebot mutters (kept, not posted): {mutter[:200]}"
-                    + (" (the old sentinel, beside a call)" if old_way else "")
+                    + (" (the mark, echoed beside a call)" if mark_echoed else "")
                 )
                 capture.record_faebot_mutter(
                     message.channel,
                     mutter,
                     conversation_id=conversation_id,
-                    sentinel_beside_call=old_way,
+                    mark_beside_call=mark_echoed,
                     **marked,
                     **completion.capture_meta(),
                 )
@@ -1737,11 +1728,11 @@ class Faebot(discord.Client):
                 # were kept and not posted (her ruling) — nothing on the
                 # wire says so otherwise, and her own message goes back with
                 # the words in it. Not in a breath: nothing there is posted
-                # and its line already says so. Not for the old sentinel
-                # said beside a call: that was never meant for the room.
+                # and its line already says so. Not for the mark echoed
+                # beside a call: that was never meant for the room.
                 # (Words beside `pass` cannot be told: her pass ends the turn
                 # and there is no result to carry the line. They are kept.)
-                told_kept = not breath and not old_way
+                told_kept = not breath and not mark_echoed
             cut = completion.finish_reason == "length"
             if cut:
                 logging.warning(

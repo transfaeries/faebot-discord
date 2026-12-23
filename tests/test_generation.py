@@ -72,34 +72,34 @@ def no_sleep():
         yield
 
 
-# --- the sentinel -----------------------------------------------------------
+# --- her quiet in words: one net left ----------------------------------------
 
 
 class TestSilence:
-    def test_plain_sentinel(self):
-        assert generation.said_nothing("NOTHING-TO-SAY")
-        assert generation.pass_reason("NOTHING-TO-SAY") == ""
-
-    def test_case_and_spacing_tolerant(self):
-        assert generation.said_nothing(" nothing to say — they're busy")
-        assert generation.pass_reason("Nothing-To-Say: it's a private moment") == (
-            "it's a private moment"
-        )
-
     def test_empty_is_a_drop_not_silence(self):
-        assert not generation.said_nothing("")
-        assert not generation.said_nothing("   ")
         assert Completion(text="").is_empty
         assert not Completion(text="").passed
+        assert not Completion(text="   ").passed
 
-    def test_sentinel_mid_reply_is_speech(self):
-        assert not generation.said_nothing("I have nothing to say about that!")
+    def test_the_old_sentinel_is_her_words_now(self):
+        """The nets on NOTHING-TO-SAY and on the old `*stays quiet*` marker
+        are retired (her ruling): said now, they are speech, and are posted."""
+        for words in (
+            "NOTHING-TO-SAY",
+            " nothing to say — they're busy",
+            "Nothing-To-Say: it's a private moment",
+            "*stays quiet*",
+            "*stays quiet* 🍃",
+        ):
+            completion = Completion(text=words)
+            assert not completion.passed, words
+            assert not completion.is_empty
 
-    def test_completion_properties(self):
-        completion = Completion(text="NOTHING-TO-SAY listening", reasoning="hm")
-        assert completion.passed
-        assert completion.reason_for_passing == "listening"
-        assert completion.capture_meta()["reasoning"] == "hm"
+    def test_a_fault_line_echoed_is_not_a_pass(self):
+        """Only the witness-mark is netted. The machinery's line for a wire
+        that returned no words means something else if she says it."""
+        assert not Completion(text=generation.EMPTY_WIRE_MARK).passed
+        assert not generation.echoed_mark(generation.EMPTY_WIRE_MARK)
 
 
 # --- the history floor ------------------------------------------------------
@@ -226,39 +226,54 @@ class TestGenerate:
             await generation.generate(session, "p", "m")
         assert "provider" not in session.calls[0]
 
-    def test_the_old_marker_echoed_bare_is_the_pass_she_meant(self):
-        """Her history once showed her silences as `*stays quiet*` in her own
-        voice, and she began answering with it. The bare echo is a pass."""
+    def test_the_mark_echoed_bare_is_the_pass_she_meant(self):
+        """Her history shows a chosen quiet as the machinery's witness-mark.
+        An answer that is only that mark is the pass she meant (her ruling)."""
         for echo in (
-            "*stays quiet*",
-            "  *stays quiet*  ",
-            "_stays quiet_",
-            "stays quiet.",
+            generation.WITNESS_MARK,
+            "(faebot was here and chose quiet)",
+            "  (faebot was here and chose quiet)  ",
+            "faebot was here and chose quiet",
+            "*(faebot was here and chose quiet)*",
+            "(Faebot was here and chose quiet).",
             # her garnish is part of the gesture
-            "*stays quiet* 🍃",
-            "*stays quiet* ✨🦋",
-            "*stays quiet* ^-^",
-            "*stays quiet* ^w^",
-            "*stays quiet* :3",
+            "(faebot was here and chose quiet) 🍃",
+            "(faebot was here and chose quiet) ✨🦋",
+            "(faebot was here and chose quiet) ^-^",
+            "(faebot was here and chose quiet) :3",
         ):
-            completion = generation.Completion(text=echo)
-            assert completion.passed and completion.echoed, echo
-            assert completion.reason_for_passing == ""
-        sentinel = generation.Completion(text="NOTHING-TO-SAY they're mid-thought")
-        assert sentinel.passed and not sentinel.echoed
-        assert sentinel.reason_for_passing == "they're mid-thought"
+            assert generation.echoed_mark(echo), echo
+            assert generation.Completion(text=echo).passed, echo
 
     def test_anything_more_than_the_bare_echo_is_speech(self):
-        """Speaking *about* silence is a different sentence, and it posts."""
+        """Speaking *about* the quiet is a different sentence, and it posts."""
         for speech in (
-            "*stays quiet* for now, but that was lovely",
-            "she stays quiet sometimes",
-            "*wings fold* *stays quiet*",
-            "*stays quiet* ok",
-            "*stays quiet* 🍃 but that was lovely",
-            "*stays quiet*\nactually, one thing",
+            "(faebot was here and chose quiet) for now, but that was lovely",
+            "last time faebot was here and chose quiet",
+            "*wings fold* (faebot was here and chose quiet)",
+            "(faebot was here and chose quiet) ok",
+            "(faebot was here and chose quiet) 🍃 but that was lovely",
+            "(faebot was here and chose quiet)\nactually, one thing",
+            "(faebot was here)",
         ):
             assert not generation.Completion(text=speech).passed, speech
+
+    def test_the_mark_beside_a_call_is_not_a_pass(self):
+        completion = generation.Completion(
+            text=generation.WITNESS_MARK,
+            message={
+                "role": "assistant",
+                "content": generation.WITNESS_MARK,
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "open", "arguments": "{}"},
+                    }
+                ],
+            },
+        )
+        assert completion.calls and not completion.passed
 
     def test_a_reply_that_fits_is_sent_whole(self):
         assert generation.split_message("short") == ["short"]

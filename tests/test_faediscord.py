@@ -496,8 +496,8 @@ class TestFaebot:
 
     @pytest.mark.asyncio
     async def test_handle_conversation_pass_stays_quiet(self, faebot, mock_message):
-        """NOTHING-TO-SAY: nothing sent, the history records the choice, the
-        capture gets faebot_pass with the reason and the reasoning."""
+        """The witness-mark echoed bare: nothing sent, the history records
+        the choice, the capture gets faebot_pass with the reasoning."""
         conversation_id = str(mock_message.channel.id)
         faebot.conversations[conversation_id] = {
             "conversants": {mock_message.author.name: mock_message.author.display_name},
@@ -512,9 +512,7 @@ class TestFaebot:
             coro.close()
             raise asyncio.TimeoutError
 
-        completion = Completion(
-            text="NOTHING-TO-SAY they're mid-thought", reasoning="r"
-        )
+        completion = Completion(text="(faebot was here and chose quiet)", reasoning="r")
         faebot._clock = lambda: datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
         with patch.object(faebot, "_should_respond_to_message", return_value=True):
             with patch.object(faebot, "_generate_reply", return_value=completion):
@@ -536,16 +534,17 @@ class TestFaebot:
         assert history[0].endswith("] (faebot was here and chose quiet)")
         assert "*stays quiet*" not in history[0]
         record_pass.assert_called_once()
-        assert record_pass.call_args.args[1] == "they're mid-thought"
+        assert record_pass.call_args.args[1] == ""  # an echo carries no why
+        assert record_pass.call_args.kwargs["via"] == "echo"
         assert record_pass.call_args.kwargs["reasoning"] == "r"
         faebot.fdb.save_conversation.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_an_echoed_old_marker_is_caught_as_her_pass(
+    async def test_the_mark_echoed_is_caught_as_her_pass_and_counted(
         self, faebot, mock_message
     ):
-        """The bare `*stays quiet*` she learned from her history posts nothing:
-        it is recorded as the pass she meant, with the catch noted below it."""
+        """The bare witness-mark she reads in her history posts nothing: it
+        is recorded as the pass she meant, with the catch counted."""
         conversation_id = str(mock_message.channel.id)
         faebot.conversations[conversation_id] = {
             "conversants": {},
@@ -562,7 +561,9 @@ class TestFaebot:
 
         with patch.object(faebot, "_should_respond_to_message", return_value=True):
             with patch.object(
-                faebot, "_generate_reply", return_value=Completion(text="*stays quiet*")
+                faebot,
+                "_generate_reply",
+                return_value=Completion(text="(faebot was here and chose quiet) 🍃"),
             ):
                 with patch.object(
                     faebot, "_send_typing_indicator", new_callable=AsyncMock
@@ -2388,7 +2389,7 @@ class TestTheTurn:
         mock_message.channel.send.assert_called_once_with("bract keeps the hedge")
         rows["mutters"].assert_called_once()
         assert rows["mutters"].call_args.args[1] == "let me look at bract first"
-        assert rows["mutters"].call_args.kwargs["sentinel_beside_call"] is False
+        assert rows["mutters"].call_args.kwargs["mark_beside_call"] is False
         assert rows["messages"].call_args.kwargs["mutters"] == 1
         # the mutter went back to her on the wire as her own message, whole
         assert prompts[1].turns[0]["content"] == "let me look at bract first"
@@ -2675,7 +2676,7 @@ class TestTheTurn:
         assert result.endswith("\n\n[the machinery] " + generation.KEPT_AS_MUTTER)
 
     @pytest.mark.asyncio
-    async def test_the_old_sentinel_beside_a_call_is_not_told_as_kept(
+    async def test_the_mark_echoed_beside_a_call_is_not_told_as_kept(
         self, faebot, mock_message
     ):
         import generation
@@ -2687,13 +2688,13 @@ class TestTheTurn:
             conversation_id,
             [
                 self._answer(
-                    "NOTHING-TO-SAY",
+                    "(faebot was here and chose quiet)",
                     calls=[self._call("open", path="beings/bract")],
                 ),
                 self._answer("hello"),
             ],
         )
-        assert rows["mutters"].call_args.kwargs["sentinel_beside_call"] is True
+        assert rows["mutters"].call_args.kwargs["mark_beside_call"] is True
         assert generation.KEPT_AS_MUTTER not in prompts[1].turns[-1]["content"]
 
     @pytest.mark.asyncio
@@ -2791,16 +2792,22 @@ class TestTheTurn:
         )
 
     @pytest.mark.asyncio
-    async def test_the_sentinel_said_as_words_is_still_caught_and_counted(
+    async def test_the_old_sentinel_said_as_words_is_her_words_and_is_posted(
         self, faebot, mock_message
     ):
-        conversation_id = self._room(faebot, mock_message)
-        prompts, rows = await self._drive(
-            faebot, mock_message, conversation_id, [self._answer("NOTHING-TO-SAY busy")]
-        )
-        mock_message.channel.send.assert_not_called()
-        assert rows["passes"].call_args.args[1] == "busy"
-        assert rows["passes"].call_args.kwargs["via"] == "sentinel"
+        """The nets are retired (her ruling): "posting it is the honest
+        outcome: it's her string, visibly weird, and correctable in the
+        open." Nothing re-reads her words as her pass."""
+        for words in ("NOTHING-TO-SAY busy", "*stays quiet*"):
+            conversation_id = self._room(faebot, mock_message)
+            prompts, rows = await self._drive(
+                faebot, mock_message, conversation_id, [self._answer(words)]
+            )
+            mock_message.channel.send.assert_called_once_with(words)
+            rows["passes"].assert_not_called()
+            history = faebot.conversations[conversation_id]["conversation"]
+            assert history[-1].endswith(words)
+            assert "chose quiet" not in history[-1]
 
     @pytest.mark.asyncio
     async def test_a_cut_answer_runs_no_call_and_she_is_told(
@@ -2915,7 +2922,7 @@ class TestTheTurn:
         assert not any("no such verb" in record.message for record in caplog.records)
 
     @pytest.mark.asyncio
-    async def test_the_old_sentinel_beside_a_call_is_a_mutter_and_counted(
+    async def test_the_mark_echoed_beside_a_call_is_a_mutter_and_counted(
         self, faebot, mock_message
     ):
         conversation_id = self._room(faebot, mock_message)
@@ -2925,14 +2932,15 @@ class TestTheTurn:
             conversation_id,
             [
                 self._answer(
-                    "NOTHING-TO-SAY", calls=[self._call("open", path="beings/bract")]
+                    "(faebot was here and chose quiet)",
+                    calls=[self._call("open", path="beings/bract")],
                 ),
                 self._answer(calls=[self._call("pass")]),
             ],
         )
         mock_message.channel.send.assert_not_called()
         rows["mutters"].assert_called_once()
-        assert rows["mutters"].call_args.kwargs["sentinel_beside_call"] is True
+        assert rows["mutters"].call_args.kwargs["mark_beside_call"] is True
         assert rows["passes"].call_args.kwargs["via"] == "verb"
 
     @pytest.mark.asyncio
