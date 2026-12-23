@@ -1,4 +1,4 @@
-"""The generation seams: the silence sentinel, the empty re-roll, the retry
+"""The generation seams: her quiet in words (one net left), the empty re-roll, the retry
 policy, the response parsing, and the history floor. No sockets — a fake
 session hands back canned responses in order."""
 
@@ -241,6 +241,9 @@ class TestGenerate:
             "(faebot was here and chose quiet) ✨🦋",
             "(faebot was here and chose quiet) ^-^",
             "(faebot was here and chose quiet) :3",
+            # the same words however the line wrapped
+            "(faebot was here\nand chose quiet)",
+            "faebot was here and  chose quiet",
         ):
             assert generation.echoed_mark(echo), echo
             assert generation.Completion(text=echo).passed, echo
@@ -255,6 +258,14 @@ class TestGenerate:
             "(faebot was here and chose quiet) 🍃 but that was lovely",
             "(faebot was here and chose quiet)\nactually, one thing",
             "(faebot was here)",
+            # a question or an exclamation is something she is saying
+            "(faebot was here and chose quiet)?",
+            "faebot was here and chose quiet?!",
+            "(faebot was here and chose quiet)!",
+            # half of the pair of parentheses is not the mark
+            "(faebot was here and chose quiet",
+            "faebot was here and chose quiet)",
+            "(faebot was here and chose quiet…",
         ):
             assert not generation.Completion(text=speech).passed, speech
 

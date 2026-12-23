@@ -189,10 +189,17 @@ KEPT_AS_MUTTER = (
 # string." Only this mark: a line that names a machinery fault
 # (`EMPTY_WIRE_MARK`) means something else if she ever says it, and is left
 # speakable.
+_MARK_WORDS = r"faebot\s+was\s+here\s+and\s+chose\s+quiet"
+# the mark whole: in its parentheses, or bare — never half of the pair
 _ECHOED_MARK = re.compile(
-    r"^[\s*_]*\(?\s*faebot was here and chose quiet\s*\)?[\s*_.…]*", re.IGNORECASE
+    rf"^[\s*_]*(?:\(\s*{_MARK_WORDS}\s*\)|{_MARK_WORDS})[\s*_.…]*", re.IGNORECASE
 )
 _A_WORD = re.compile(r"[^\W\d_]{2}")
+# What makes the rest a sentence of hers rather than garnish: a word, or a
+# question or exclamation mark — "…and chose quiet?" is something she is
+# saying. When in doubt it is speech: a line posted that she meant as a pass
+# is visible and mendable; a line swallowed that she meant to say is not.
+_SPEECH_AFTER_MARK = re.compile(r"[?!]")
 
 
 def echoed_mark(text: str) -> bool:
@@ -201,7 +208,10 @@ def echoed_mark(text: str) -> bool:
     match = _ECHOED_MARK.match(text)
     if match is None:
         return False
-    return not _A_WORD.search(text[match.end() :])
+    rest = text[match.end() :]
+    if rest.lstrip().startswith(")"):  # a closing half with no opening one
+        return False
+    return not (_A_WORD.search(rest) or _SPEECH_AFTER_MARK.search(rest))
 
 
 def history_floor(history_length: int) -> int:

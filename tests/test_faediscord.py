@@ -2231,6 +2231,45 @@ class TestTheTurn:
         assert generation.KEPT_AS_MUTTER not in prompts[2].turns[-1]["content"]
 
     @pytest.mark.asyncio
+    async def test_the_old_sentinel_said_in_a_breath_is_words_kept_not_a_pass(
+        self, faebot, mock_message
+    ):
+        """With the old nets retired the sentinel is only words: in a breath
+        they are kept as a mutter like any others, never posted, and the
+        breath is counted as stopped — not as a pass she called."""
+        conversation_id = self._room(faebot, mock_message)
+        faebot.conversations[conversation_id]["breath"] = True
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [self._answer("good morning"), self._answer("NOTHING-TO-SAY")],
+        )
+        mock_message.channel.send.assert_called_once_with("good morning")
+        assert rows["mutters"].call_args.args[1] == "NOTHING-TO-SAY"
+        assert rows["mutters"].call_args.kwargs["breath"] is True
+        assert rows["breaths"].call_args.args[1] == "stopped"
+
+    @pytest.mark.asyncio
+    async def test_the_mark_echoed_in_a_breath_is_the_pass_she_meant(
+        self, faebot, mock_message
+    ):
+        conversation_id = self._room(faebot, mock_message)
+        faebot.conversations[conversation_id]["breath"] = True
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer("good morning"),
+                self._answer("(faebot was here and chose quiet)"),
+            ],
+        )
+        mock_message.channel.send.assert_called_once_with("good morning")
+        assert rows["breaths"].call_args.args[1] == "passed"
+        rows["mutters"].assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_there_is_no_breath_after_a_pass(self, faebot, mock_message):
         conversation_id = self._room(faebot, mock_message)
         faebot.conversations[conversation_id]["breath"] = True
