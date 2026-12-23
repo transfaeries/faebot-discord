@@ -118,6 +118,9 @@ class Turn:
     # and the route it was asked on — what a breath after it is laid from
     desk: Optional[generation.Prompt] = None
     route: Optional[generation.Route] = None
+    # how many more times the wire was asked after an empty answer that
+    # followed a verb (a re-roll, then one labeled asking)
+    asked_again: int = 0
 
 
 class Faebot(discord.Client):
@@ -1255,21 +1258,16 @@ class Faebot(discord.Client):
             meta["written"] = [page for page, _ in turn.written]
             meta["turn_elapsed"] = round(turn.elapsed, 1)
 
-        # Her quiet, three ways, one mark. The pass verb (her ruling: a why
-        # she may give, never owes); the old sentinel said as words, still
-        # caught (a near-miss, counted, never posted); and the empty ending —
-        # she opened, looked, and chose nothing — which is her pass too,
-        # counted so she can see how often it happens. The history records
+        # Her quiet, two ways, one mark. The pass verb (her ruling: a why
+        # she may give, never owes) and the old sentinel said as words, still
+        # caught (a near-miss, counted, never posted). The history records
         # only the fact, as the machinery's witness-mark, outside her speaker
         # slot — so she remembers having chosen quiet without a line in her
-        # own voice to copy.
-        empty_ending = completion.is_empty and turn.calls > 0
-        if turn.passed or completion.passed or empty_ending:
-            via = (
-                "verb"
-                if turn.passed
-                else ("sentinel" if completion.passed else "empty")
-            )
+        # own voice to copy. An empty answer is never one of these: she has
+        # `pass`, and a wire that hands back nothing is the machinery's
+        # weather (her ruling, 2026-12-23 — below).
+        if turn.passed or completion.passed:
+            via = "verb" if turn.passed else "sentinel"
             reason = turn.why if turn.passed else completion.reason_for_passing
             logging.info(
                 f"faebot passed in {turn.elapsed:.1f}s"
@@ -1280,8 +1278,6 @@ class Faebot(discord.Client):
                     else (
                         " (the sentinel said as words — taken as the pass)"
                         if via == "sentinel"
-                        else f" (looked, and chose nothing; finish_reason={completion.finish_reason!r})"
-                        if via == "empty"
                         else ""
                     )
                 )
@@ -1292,9 +1288,34 @@ class Faebot(discord.Client):
             pass_meta = dict(meta, via=via)
             if completion.echoed:
                 pass_meta["caught_echo"] = True
-            if empty_ending:
-                pass_meta["empty_ending"] = True
             capture.record_faebot_pass(message.channel, reason, **pass_meta)
+            await self._save_conversation(conversation_id)
+            return None
+
+        if completion.is_empty and turn.calls > 0:
+            # She had acted this turn, and the wire handed back no words —
+            # asked again (`_take_turn`) and still none. Not her quiet: the
+            # machinery's fault, recorded as one, and her history says so in
+            # the machinery's own name where a pass would have left its mark.
+            # Whatever was in the thinking stays thinking; nothing is posted.
+            fault = (
+                "the wire returned no words after she had acted — not a chosen quiet"
+            )
+            logging.warning(
+                f"{fault} (asked again {turn.asked_again}x; reasoning had "
+                f"{len(completion.reasoning)} chars; "
+                f"finish_reason={completion.finish_reason!r})"
+            )
+            conversation["conversation"].append(
+                f"[{current_time}] {generation.EMPTY_WIRE_MARK}"
+            )
+            capture.record_faebot_error(
+                message.channel,
+                fault,
+                empty_after_call=True,
+                asked_again=turn.asked_again,
+                **meta,
+            )
             await self._save_conversation(conversation_id)
             return None
 
@@ -1528,6 +1549,7 @@ class Faebot(discord.Client):
         calls_made = 0
         elapsed = 0.0
         budget_said = False
+        asked_again = 0  # after an empty answer that followed a verb
         # `breath`: this is the beat after a reply, not a reply — nothing said
         # reaches the room, and the machinery's words and rows say so.
         # `done`: what she has done so far, where the caller can still read it
@@ -1605,6 +1627,30 @@ class Faebot(discord.Client):
                 return None
             elapsed += completion.elapsed
             calls = completion.calls
+            if completion.is_empty and calls_made and not breath:
+                # She has acted this turn and the answer came back with no
+                # words and no call. That is not her quiet (she has `pass`):
+                # the wire is asked once more as it stands, and then — if
+                # there was thinking behind the empty answer — once more
+                # with a line from the machinery she can see. Her thinking
+                # is never taken for her answer. (In a breath, stopping
+                # without a word is hers, and none of this applies.)
+                if asked_again == 0:
+                    asked_again = 1
+                    logging.warning(
+                        "empty answer after she had acted — asking the wire again"
+                    )
+                    continue
+                if asked_again == 1 and completion.reasoning.strip():
+                    asked_again = 2
+                    logging.warning(
+                        "empty again, with thinking behind it — she is told, "
+                        "and asked once more"
+                    )
+                    prompt = prompt.after(
+                        user_message(f"{MACHINERY} {generation.EMPTY_ASK_AGAIN}")
+                    )
+                    continue
             if not calls:
                 return Turn(
                     completion,
@@ -1615,6 +1661,7 @@ class Faebot(discord.Client):
                     elapsed=elapsed,
                     desk=prompt,
                     route=answering,
+                    asked_again=asked_again,
                 )
             passing = any(call.verb == desk_verbs.PASS.name for call in calls)
             if budget_said and not passing:
@@ -1639,6 +1686,7 @@ class Faebot(discord.Client):
             if done is not None:
                 done["calls"] = calls_made
             mutter = completion.text.strip()
+            told_kept = False
             if mutter:
                 mutters.append(mutter)
                 # the old sentinel said beside a call is a mutter by her ruling
@@ -1659,6 +1707,13 @@ class Faebot(discord.Client):
                     **marked,
                     **completion.capture_meta(),
                 )
+                # She is told, in the verb's own result, that those words
+                # were kept and not posted (her ruling) — nothing on the
+                # wire says so otherwise, and her own message goes back with
+                # the words in it. Not in a breath: nothing there is posted
+                # and its line already says so. Not for the old sentinel
+                # said beside a call: that was never meant for the room.
+                told_kept = not breath and not old_way
             cut = completion.finish_reason == "length"
             if cut:
                 logging.warning(
@@ -1709,6 +1764,13 @@ class Faebot(discord.Client):
                         elapsed=elapsed,
                     )
                 results.append(tool_result_message(outcome.call.id, outcome.result))
+            if told_kept and results:
+                # on the last result, so it is the nearest thing to her pen
+                last = results[-1]
+                results[-1] = tool_result_message(
+                    last["tool_call_id"],
+                    f"{last['content']} {MACHINERY} {generation.KEPT_AS_MUTTER}",
+                )
             prompt = prompt.after(history_message(completion.message), *results)
             if calls_made >= MAX_CALLS_PER_TURN and not budget_said:
                 budget_said = True

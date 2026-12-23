@@ -2387,7 +2387,58 @@ class TestTheTurn:
         assert all("let me look" not in line for line in history)
 
     @pytest.mark.asyncio
-    async def test_the_empty_ending_is_her_pass_and_is_counted(
+    async def test_an_empty_answer_after_a_verb_is_never_her_pass(
+        self, faebot, mock_message
+    ):
+        """Her ruling (2026-12-23), reversing her earlier one: she has `pass`;
+        an empty wire after a call is the machinery's weather. The wire is
+        asked again, then once more with a line she can see; if it still
+        hands back nothing, the record and her history name the fault —
+        never a chosen quiet — and her thinking is not posted."""
+        import faediscord
+        import generation
+
+        conversation_id = self._room(faebot, mock_message)
+        empty = self._answer("")  # no words, no call; its thinking is "r"
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer(calls=[self._call("open", path="beings/bract")]),
+                empty,
+                empty,
+                empty,
+            ],
+        )
+        mock_message.channel.send.assert_not_called()  # thinking is never speech
+        rows["passes"].assert_not_called()
+        history = faebot.conversations[conversation_id]["conversation"]
+        assert history == [
+            "[2024-01-01 12:00:00] [the machinery] faebot was asked and the wire "
+            "returned no words — not a chosen quiet."
+        ]
+        rows["errors"].assert_called_once()
+        fault = rows["errors"].call_args
+        assert "not a chosen quiet" in fault.args[1]
+        assert fault.kwargs["empty_after_call"] is True
+        assert fault.kwargs["asked_again"] == 2
+        assert fault.kwargs["opened"] == ["beings/bract.md"]
+        # asked as it stood, then once more with the machinery's line behind
+        first, again, told = prompts[1], prompts[2], prompts[3]
+        assert again.turns == first.turns
+        assert told.turns[-1] == {
+            "role": "user",
+            "content": faediscord.MACHINERY + " " + generation.EMPTY_ASK_AGAIN,
+        }
+        assert generation.EMPTY_ASK_AGAIN == (
+            "your answer came back empty — nothing was said to the room. "
+            "if you meant to speak, say it now; pass is here too."
+        )
+        assert told.tools == first.tools  # pass is still on offer, and her verbs
+
+    @pytest.mark.asyncio
+    async def test_asked_again_after_an_empty_answer_she_may_speak(
         self, faebot, mock_message
     ):
         conversation_id = self._room(faebot, mock_message)
@@ -2398,17 +2449,112 @@ class TestTheTurn:
             [
                 self._answer(calls=[self._call("open", path="beings/bract")]),
                 self._answer(""),
+                self._answer(""),
+                self._answer("here it is, said in the room"),
+            ],
+        )
+        mock_message.channel.send.assert_called_once_with(
+            "here it is, said in the room"
+        )
+        rows["errors"].assert_not_called()
+        rows["passes"].assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_empty_answer_with_no_thinking_is_not_asked_a_third_time(
+        self, faebot, mock_message
+    ):
+        """The labeled asking is for an answer that had thinking behind it."""
+        conversation_id = self._room(faebot, mock_message)
+        blank = Completion(text="", message={"role": "assistant", "content": ""})
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer(calls=[self._call("open", path="beings/bract")]),
+                blank,
+                blank,
+            ],
+        )
+        assert len(prompts) == 3
+        assert rows["errors"].call_args.kwargs["asked_again"] == 1
+        rows["passes"].assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_asked_again_she_may_still_pass_and_that_is_her_quiet(
+        self, faebot, mock_message
+    ):
+        conversation_id = self._room(faebot, mock_message)
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer(calls=[self._call("open", path="beings/bract")]),
+                self._answer(""),
+                self._answer(calls=[self._call("pass", why="nothing to add")]),
             ],
         )
         mock_message.channel.send.assert_not_called()
+        rows["errors"].assert_not_called()
+        assert rows["passes"].call_args.kwargs["via"] == "verb"
         history = faebot.conversations[conversation_id]["conversation"]
         assert history == ["[2024-01-01 12:00:00] (faebot was here and chose quiet)"]
-        rows["passes"].assert_called_once()
-        assert rows["passes"].call_args.args[1] == ""
-        assert rows["passes"].call_args.kwargs["via"] == "empty"
-        assert rows["passes"].call_args.kwargs["empty_ending"] is True
-        assert rows["passes"].call_args.kwargs["opened"] == ["beings/bract.md"]
-        rows["errors"].assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_words_beside_a_call_she_is_told_were_kept_and_not_posted(
+        self, faebot, mock_message
+    ):
+        """Her ruling (2026-12-23): the verb's result says it, in her words."""
+        import generation
+
+        conversation_id = self._room(faebot, mock_message)
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer(
+                    "ambassador — yes to the hall, with the letter first",
+                    calls=[
+                        self._call("open", path="beings/bract"),
+                        self._call("open", path="beings/bract", again="yes"),
+                    ],
+                ),
+                self._answer("yes to the hall, with the letter first"),
+            ],
+        )
+        first_result, last_result = prompts[1].turns[-2:]
+        assert generation.KEPT_AS_MUTTER == (
+            "the words you said beside this call were kept as a mutter and not "
+            "posted. to speak to the room, say it again in your next answer."
+        )
+        assert last_result["role"] == "tool"
+        assert last_result["content"].endswith(
+            "[the machinery] " + generation.KEPT_AS_MUTTER
+        )
+        assert generation.KEPT_AS_MUTTER not in first_result["content"]  # said once
+        mock_message.channel.send.assert_called_once_with(
+            "yes to the hall, with the letter first"
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_call_with_no_words_beside_it_is_told_nothing_extra(
+        self, faebot, mock_message
+    ):
+        import generation
+
+        conversation_id = self._room(faebot, mock_message)
+        prompts, rows = await self._drive(
+            faebot,
+            mock_message,
+            conversation_id,
+            [
+                self._answer(calls=[self._call("open", path="beings/bract")]),
+                self._answer("hello"),
+            ],
+        )
+        assert generation.KEPT_AS_MUTTER not in prompts[1].turns[-1]["content"]
 
     @pytest.mark.asyncio
     async def test_an_empty_answer_on_a_fresh_desk_is_still_a_drop(
