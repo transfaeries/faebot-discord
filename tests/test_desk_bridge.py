@@ -365,3 +365,61 @@ async def test_dm_arrival_signal_coalesces_and_fails_closed_without_id(
             assert data["message_id"] == "102"
             assert data["count"] == 2
             handle_mock.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_setup_hook_warns_when_bridge_configured_without_fae_id(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    bot = make_bot()
+    bot.desk_bridge = desk_bridge.DeskBridge(
+        bot.send_desk_dm, socket_path=str(tmp_path / "desk.sock")
+    )
+    bot.fdb.connect = AsyncMock()  # type: ignore[method-assign]
+    bot.fdb.assert_environment = AsyncMock()  # type: ignore[method-assign]
+    bot.fdb.load_conversations = AsyncMock(return_value={})  # type: ignore[method-assign]
+
+    with (
+        patch.object(faediscord, "FAE_DISCORD_USER_ID", ""),
+        patch("faediscord.aiohttp.ClientSession", return_value=MagicMock()),
+        caplog.at_level("WARNING"),
+    ):
+        await bot.setup_hook()
+        await bot.desk_bridge.stop()
+
+    assert any("FAE_DISCORD_USER_ID" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_as_machinery_requires_strict_boolean_true(tmp_path: Path) -> None:
+    seen: list[bool] = []
+
+    async def deliver(text: str, as_machinery: bool):
+        seen.append(as_machinery)
+        return "delivered", "1"
+
+    sock_path = tmp_path / "desk.sock"
+    bridge = desk_bridge.DeskBridge(deliver, socket_path=str(sock_path))
+    await bridge.start()
+    try:
+        r1 = await send_socket_request(
+            sock_path,
+            (
+                json.dumps(
+                    {"action": "dm_fae", "message": "hi", "as_machinery": "false"}
+                )
+                + "\n"
+            ).encode("utf-8"),
+        )
+        r2 = await send_socket_request(
+            sock_path,
+            (
+                json.dumps({"action": "dm_fae", "message": "hi", "as_machinery": True})
+                + "\n"
+            ).encode("utf-8"),
+        )
+        assert r1["status"] == "delivered"
+        assert r2["status"] == "delivered"
+        assert seen == [False, True]
+    finally:
+        await bridge.stop()

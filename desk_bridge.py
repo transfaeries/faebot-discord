@@ -252,7 +252,7 @@ class DeskBridge:
         raw_message = payload.get("message")
         if not isinstance(raw_message, str):
             return {"status": "failed", "reason": "message must be a string"}
-        as_machinery = bool(payload.get("as_machinery", False))
+        as_machinery = payload.get("as_machinery") is True
         text = raw_message.strip()
         if not text:
             return {"status": "failed", "reason": "message was empty"}

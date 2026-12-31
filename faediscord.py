@@ -557,6 +557,16 @@ class Faebot(discord.Client):
         for age, conversation_id in enumerate(self.conversations):
             self.last_heard[conversation_id] = time.monotonic() - age
 
+        if (
+            self.desk_bridge.socket_path is not None
+            or self.desk_bridge.wake_dir is not None
+        ) and not desk_bridge.is_valid_user_id(FAE_DISCORD_USER_ID):
+            logging.warning(
+                "Desk bridge or DM wake directory is configured without a valid "
+                "numeric FAE_DISCORD_USER_ID — desk DMs and DM wake signals will "
+                "fail closed until FAE_DISCORD_USER_ID is set"
+            )
+
         try:
             await self.desk_bridge.start()
         except Exception as error:
