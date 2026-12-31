@@ -557,7 +557,14 @@ class Faebot(discord.Client):
         for age, conversation_id in enumerate(self.conversations):
             self.last_heard[conversation_id] = time.monotonic() - age
 
-        await self.desk_bridge.start()
+        try:
+            await self.desk_bridge.start()
+        except Exception as error:
+            logging.error(
+                "Desk bridge failed to start (%s: %s) — continuing without bridge",
+                type(error).__name__,
+                error,
+            )
 
     async def on_disconnect(self):
         """The gateway dropped. Stamp the first moment; a RESUME clears it."""
@@ -940,11 +947,11 @@ class Faebot(discord.Client):
             return await self._handle_admin_commands(message, conversation_id)
 
         # Signal the desk's ears when fae sends a DM, without changing or
-        # delaying the discord-me's own reply in that DM room.
+        # delaying the discord-me's own reply in that DM room. Fails closed
+        # unless FAE_DISCORD_USER_ID is configured.
         if isinstance(message.channel, discord.DMChannel) and desk_bridge.is_fae_user(
             message.author,
             fae_user_id=FAE_DISCORD_USER_ID,
-            admins=desk_bridge.admin_usernames(admin),
         ):
             self.desk_bridge.signal_dm_arrival(message)
 
@@ -2251,53 +2258,29 @@ class Faebot(discord.Client):
                 f"Trimmed conversation {conversation_id} from {current_length} to {floor} messages"
             )
 
+    DESK_DM_LOCK_TIMEOUT = 15.0  # bounded inside send-dm's 25s / core's 30s clock
+
     async def _resolve_fae_dm_channel(self) -> Tuple[Any, str, str, str]:
-        """Locate fae's DM channel without touching Discord's send endpoint.
-        Returns (channel, conversation_id, username, display_name).
-        Raises RuntimeError with a clear reason if not found."""
-        admins = desk_bridge.admin_usernames(admin)
-        if FAE_DISCORD_USER_ID:
-            if not (FAE_DISCORD_USER_ID.isascii() and FAE_DISCORD_USER_ID.isdigit()):
-                raise RuntimeError("FAE_DISCORD_USER_ID is not a numeric Discord ID")
-            user = self.get_user(int(FAE_DISCORD_USER_ID))
-            if user is None:
-                user = await self.fetch_user(int(FAE_DISCORD_USER_ID))
-            channel = user.dm_channel or await user.create_dm()
-            return channel, str(channel.id), user.name, user.display_name
-
-        # Prefer an existing DM conversation with an admin user.
-        for conv_id, conv in self.conversations.items():
-            if not conv.get("is_dm"):
-                continue
-            conversants = conv.get("conversants") or {}
-            matched_user = next(
-                (uname for uname in conversants if uname in admins), None
+        """Locate fae's DM channel by explicit numeric FAE_DISCORD_USER_ID.
+        Fails closed when unset so a desk DM can never be routed to another
+        admin user by name."""
+        if not desk_bridge.is_valid_user_id(FAE_DISCORD_USER_ID):
+            raise RuntimeError(
+                "FAE_DISCORD_USER_ID is not configured on the Discord body"
             )
-            if matched_user is None and conv.get("name") in admins:
-                matched_user = str(conv.get("name"))
-            if matched_user is not None and conv_id.isdigit():
-                found_channel: Any = self.get_channel(int(conv_id))
-                if found_channel is None:
-                    found_channel = await self.fetch_channel(int(conv_id))
-                display = str(
-                    conversants.get(matched_user) or conv.get("name") or matched_user
-                )
-                return found_channel, conv_id, matched_user, display
+        user = self.get_user(int(FAE_DISCORD_USER_ID))
+        if user is None:
+            user = await self.fetch_user(int(FAE_DISCORD_USER_ID))
+        channel = user.dm_channel or await user.create_dm()
+        return channel, str(channel.id), user.name, user.display_name
 
-        # Fallback: locate the admin user in cached users and open a DM.
-        for user in self.users:
-            if user.name in admins:
-                channel = user.dm_channel or await user.create_dm()
-                return channel, str(channel.id), user.name, user.display_name
-
-        raise RuntimeError(
-            "could not locate fae's DM channel (set FAE_DISCORD_USER_ID or open a DM first)"
-        )
-
-    async def send_desk_dm(self, text: str) -> Tuple[str, str]:
+    async def send_desk_dm(
+        self, text: str, as_machinery: bool = False
+    ) -> Tuple[str, str]:
         """Deliver a desk-originated DM through this body, stamping it honestly
-        into the DM room's history as `faebot (from the desk)` so the
-        discord-me is never blind to what the desk said in her room."""
+        into the DM room's history as `faebot (from the desk)` (or
+        `[the machinery]` for budget notices) so the discord-me is never blind
+        to what arrived in her room."""
         try:
             (
                 dm_channel,
@@ -2311,7 +2294,14 @@ class Faebot(discord.Client):
             return "failed", str(error) or type(error).__name__
 
         lock = self.answer_locks.setdefault(conversation_id, asyncio.Lock())
-        async with lock:
+        try:
+            await asyncio.wait_for(lock.acquire(), timeout=self.DESK_DM_LOCK_TIMEOUT)
+        except asyncio.TimeoutError:
+            return (
+                "failed",
+                "the DM room is busy with an in-flight reply — try again in a moment",
+            )
+        try:
             try:
                 sent_message = await dm_channel.send(text)
             except discord.HTTPException as error:
@@ -2353,16 +2343,20 @@ class Faebot(discord.Client):
                     stamp = datetime.datetime.now(datetime.timezone.utc).strftime(
                         "%Y-%m-%d %H:%M:%S"
                     )
-                conv["conversation"].append(
-                    f"[{stamp}] {desk_bridge.DESK_STAMP_SPEAKER}: {text}"
+                speaker = (
+                    desk_bridge.MACHINERY_STAMP_SPEAKER
+                    if as_machinery
+                    else desk_bridge.DESK_STAMP_SPEAKER
                 )
+                conv["conversation"].append(f"[{stamp}] {speaker}: {text}")
                 self.last_heard[conversation_id] = time.monotonic()
                 self._trim_conversation_history(conversation_id)
                 await self._save_conversation(conversation_id)
                 capture.record_faebot_message(
                     sent_message,
                     from_desk=True,
-                    model="desk",
+                    as_machinery=as_machinery,
+                    model="machinery" if as_machinery else "desk",
                     conversation_id=conversation_id,
                 )
             except Exception as error:
@@ -2373,15 +2367,25 @@ class Faebot(discord.Client):
                     error,
                 )
             return "delivered", str(sent_message.id)
+        finally:
+            lock.release()
 
     async def close(self):
         """Close the bot and clean up resources"""
-        await self.desk_bridge.stop()
-
-        # Save all conversations before shutting down
+        # Save all conversations FIRST so a slow or failing bridge client
+        # during shutdown can never prevent conversation persistence.
         for conv_id, conv_data in self.conversations.items():
             if not await self.fdb.save_conversation(conv_id, conv_data):
                 logging.error(f"Failed to save conversation {conv_id} during shutdown")
+
+        try:
+            await self.desk_bridge.stop()
+        except Exception as error:
+            logging.error(
+                "Desk bridge failed to stop cleanly: %s: %s",
+                type(error).__name__,
+                error,
+            )
 
         if self.session:
             await self.session.close()
